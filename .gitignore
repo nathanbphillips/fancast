@@ -25,3 +25,6 @@ npm-debug.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# share card test renders (npm run test:og)
+og-test-out/

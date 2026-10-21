@@ -44,7 +44,8 @@
     "test:attendance": "tsx scripts/attendance-test.ts",
     "test:integrity": "tsx scripts/recording-integrity-test.ts",
     "test:pauses": "tsx scripts/pauses-test.ts",
-    "test:colors": "tsx scripts/team-colors-test.ts"
+    "test:colors": "tsx scripts/team-colors-test.ts",
+    "test:og": "tsx scripts/og-card-test.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.0",
