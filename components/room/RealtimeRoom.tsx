@@ -2101,8 +2101,9 @@ export function RealtimeRoom(props: Props) {
             )
           }
         />
-        {/* minimal scoreboard (founder 2026-09-22): names + score only; the
-            clock rides the transport dock, scorers live in the stream */}
+        {/* minimal scoreboard (founder 2026-09-22): names + score, scorers live
+            in the stream; the clock line is back under the score (founder
+            2026-10-21), since the desktop dock has no clock */}
         <Scoreboard
           home={room.home}
           away={room.away}
@@ -2110,6 +2111,18 @@ export function RealtimeRoom(props: Props) {
           awayScore={liveAway}
           discussion={isDiscussion}
           title={room.title}
+          clock={clockText}
+          stateLabel={
+            roomState === "waiting"
+              ? "Doors are open"
+              : roomState === "pregame"
+                ? "Kick-off soon"
+                : roomState === "halftime"
+                  ? "Half-time"
+                  : roomState === "postgame" || roomState === "wrapped"
+                    ? "Full-time"
+                    : undefined
+          }
         />
       </div>
 
@@ -2191,7 +2204,9 @@ export function RealtimeRoom(props: Props) {
         onTouchEnd={onPanelTouchEnd}
         className={`flex min-h-0 flex-1 flex-col ${
           showStats
-            ? "lg:grid lg:w-full lg:grid-cols-[minmax(230px,300px)_minmax(0,1fr)_minmax(350px,425px)]"
+            ? // stats column 30% wider (founder 2026-10-21: the stats were
+              // cramped); chat, the 1fr middle, gives up the space
+              "lg:grid lg:w-full lg:grid-cols-[minmax(299px,390px)_minmax(0,1fr)_minmax(350px,425px)]"
             : "lg:grid lg:w-full lg:grid-cols-[minmax(0,1fr)_minmax(350px,425px)]"
         }`}
       >

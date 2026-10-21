@@ -71,12 +71,17 @@ type ScoreboardProps = {
   awayScore: number;
   discussion?: boolean;
   title?: string;
+  /** the running match clock, derived locally from the host's clock events
+   *  (golden rule 6); undefined while it is not running */
+  clock?: string;
+  /** what the clock line says when the clock is not running (Half-time...) */
+  stateLabel?: string;
 };
 
 /** Minimal scoreboard (founder 2026-09-22 feedback): team names and the
- *  score, nothing else, in the least vertical space that still lands - the
- *  kicker, scorers and clock line were removed on request. The clock lives
- *  with the transport; scorers live in the stream and the stats. */
+ *  score in the least vertical space that still lands; the kicker and
+ *  scorers stay removed. The clock line under the score is back (founder
+ *  2026-10-21): the desktop dock never gained a clock, so desktop had none. */
 export function Scoreboard({
   home,
   away,
@@ -84,7 +89,10 @@ export function Scoreboard({
   awayScore,
   discussion,
   title,
+  clock,
+  stateLabel,
 }: ScoreboardProps) {
+  const clockLine = clock ?? stateLabel;
   return (
     <div className="border-b border-primary py-2.5 text-center">
       {discussion ? (
@@ -104,6 +112,11 @@ export function Scoreboard({
           </h2>
         </div>
       )}
+      {!discussion && clockLine ? (
+        <p className="mt-1 font-mono text-[13.5px] tracking-[0.12em] text-red tabular-nums">
+          {clockLine}
+        </p>
+      ) : null}
     </div>
   );
 }
