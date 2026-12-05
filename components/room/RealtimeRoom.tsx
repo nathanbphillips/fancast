@@ -47,6 +47,7 @@ import {
   type ClockEventInput,
 } from "@/lib/clock";
 import {
+  HostAudioAlerts,
   ListenerBar,
   MicControls,
   SpeakerChips,
@@ -1667,6 +1668,17 @@ export function RealtimeRoom(props: Props) {
       chatOpen={chatOpen}
       linksOpen={linksOpen}
       startDisabled={audio.micStatus !== "live"}
+      alerts={
+        roomState === "wrapped" ? null : (
+          <HostAudioAlerts
+            roomId={room.id}
+            hostSilent={audio.hostSilent}
+            onRestartMic={audio.restartMic}
+            micLiveUnmuted={audio.micStatus === "live" && !audio.micMuted}
+            recorderActive={RECORDING_STATES.has(roomState) && hlsUrl !== null}
+          />
+        )
+      }
       clockControls={
         roomState === "wrapped" || isDiscussion ? null : (
           <ClockControls roomId={room.id} state={roomState} />
@@ -1690,6 +1702,7 @@ export function RealtimeRoom(props: Props) {
             micStatus={audio.micStatus}
             micMuted={audio.micMuted}
             micError={audio.micError}
+            micNotice={audio.micNotice}
             selfDelay={audio.selfDelay}
             onStart={() => void audio.startMic()}
             onStop={() => void audio.stopMic()}

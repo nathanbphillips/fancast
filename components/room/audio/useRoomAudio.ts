@@ -16,7 +16,8 @@ import {
 /**
  * The room's audio engine (Phase 5). One LiveKit room per match room.
  * - Listeners: tap-to-listen (autoplay policy), subscribe-only.
- * - Commentator: mic through a Web Audio delay node (self-delay 0-5s).
+ * - Commentator: raw mic published directly; with self-delay on (1-5s) it
+ *   goes through a Web Audio delay node, but only while that context runs.
  * - Guests: permission elevation flips canPublish live; they go on air
  *   with an explicit gesture, Leave Air revokes instantly.
  * - Technical difficulties (FR-4.5): commentator disconnect, or 10s of
@@ -42,6 +43,97 @@ export type Speaker = {
 // review 2026-08-05); a genuine host disconnect is caught separately + instantly.
 const SILENCE_SECONDS = 25;
 const SILENCE_RMS = 0.0035;
+
+// Host silence warning (2026-12-05, the 29 Nov show): seconds without the
+// LiveKit SERVER hearing anyone on air before the host is told listeners hear
+// nothing. The server's speaker levels measure what actually arrived, so a dead
+// Web Audio context cannot fake "sound present" the way a local analyser can.
+const HOST_SILENCE_SECONDS = 21;
+const HOST_SILENCE_CHECK_MS = 3000;
+// how long a self-delay AudioContext gets to reach "running" before we give up
+// on it and publish the raw mic (Firefox leaves a context with no usable output
+// device "suspended" forever, which publishes digital zero with no error)
+const DELAY_START_TIMEOUT_MS = 3000;
+export const DELAY_FALLBACK_NOTICE =
+  "Self-delay is off. Your browser couldn't start its audio engine.";
+
+type DelayGraph = {
+  ctx: AudioContext;
+  delay: DelayNode;
+  /** a clone of the raw mic feeding the graph, so LiveKit's mute (which
+   *  flips `enabled` on whatever track is published) never starves it */
+  source: MediaStreamTrack;
+  /** the delayed track to publish */
+  output: MediaStreamTrack;
+};
+
+function disposeDelayGraph(g: DelayGraph | null) {
+  if (!g) return;
+  g.ctx.onstatechange = null;
+  g.ctx.close().catch(() => {});
+  g.source.stop();
+  g.output.stop();
+}
+
+/** mic -> delay -> MediaStreamDestination, handed back ONLY once its context
+ *  is actually running. null = this browser can't run Web Audio right now,
+ *  and the caller must publish the raw mic instead. */
+async function buildDelayGraph(
+  rawTrack: MediaStreamTrack,
+  seconds: number,
+): Promise<DelayGraph | null> {
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext();
+  } catch {
+    return null;
+  }
+  const source = rawTrack.clone();
+  source.enabled = true;
+  try {
+    const src = ctx.createMediaStreamSource(new MediaStream([source]));
+    const delay = ctx.createDelay(6);
+    delay.delayTime.value = seconds;
+    const dest = ctx.createMediaStreamDestination();
+    src.connect(delay);
+    delay.connect(dest);
+    const output = dest.stream.getAudioTracks()[0];
+    if (!output) throw new Error("no destination track");
+    const graph: DelayGraph = { ctx, delay, source, output };
+    if (!(await waitForRunning(ctx, DELAY_START_TIMEOUT_MS))) {
+      disposeDelayGraph(graph);
+      return null;
+    }
+    return graph;
+  } catch {
+    ctx.close().catch(() => {});
+    source.stop();
+    return null;
+  }
+}
+
+/** Resolve true once the context is "running", false after `ms`. resume() is
+ *  fired but never awaited: on some browsers it stays pending forever outside
+ *  a gesture (Chrome Android, decision log 2026-08-21). */
+function waitForRunning(ctx: AudioContext, ms: number): Promise<boolean> {
+  if (ctx.state === "running") return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ctx.removeEventListener("statechange", onChange);
+      resolve(ok);
+    };
+    const onChange = () => {
+      if (ctx.state === "running") done(true);
+    };
+    ctx.addEventListener("statechange", onChange);
+    const timer = setTimeout(() => done(ctx.state === "running"), ms);
+    ctx.resume().catch(() => {});
+  });
+}
 
 /** iOS ignores element volume entirely (it is effectively read-only), so the
  *  volume-based background handoff below cannot work there; iOS keeps the
@@ -170,6 +262,13 @@ export function useRoomAudio(opts: {
   const [userStopped, setUserStopped] = useState(false);
   const [canPublish, setCanPublish] = useState(false);
   const [selfDelay, setSelfDelayState] = useState(0);
+  const selfDelayRef = useRef(0);
+  // one line under the mic controls when self-delay had to be dropped
+  const [micNotice, setMicNotice] = useState<string | null>(null);
+  // host silence warning: true after HOST_SILENCE_SECONDS of nobody on air
+  // reaching the LiveKit server while this mic is live and unmuted
+  const [hostSilent, setHostSilent] = useState(false);
+  const lastHeardRef = useRef(0);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [techDifficulties, setTechDifficulties] = useState(false);
   const [techSince, setTechSince] = useState<number | null>(null);
@@ -217,8 +316,14 @@ export function useRoomAudio(opts: {
   const roomRef = useRef<Room | null>(null);
   const audioContainerRef = useRef<HTMLDivElement | null>(null);
   const rawStreamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const delayNodeRef = useRef<DelayNode | null>(null);
+  // the self-delay graph, present ONLY while self-delay is on AND its context
+  // is running. With self-delay off the raw getUserMedia track is published
+  // directly, so the normal case never depends on Web Audio (29 Nov 2026: a
+  // Firefox context that could not open an output device stayed "suspended"
+  // and published 2h49m of digital silence with no error anywhere).
+  const delayGraphRef = useRef<DelayGraph | null>(null);
+  // serializes self-delay graph swaps so two quick dropdown changes can't race
+  const delayOpRef = useRef<Promise<void>>(Promise.resolve());
   const publishedTrackRef = useRef<LocalAudioTrack | null>(null);
   const analyserRef = useRef<{
     ctx: AudioContext;
@@ -226,6 +331,7 @@ export function useRoomAudio(opts: {
     src: MediaStreamAudioSourceNode;
   } | null>(null);
   const silentSinceRef = useRef<number | null>(null);
+  const heardSilenceLoggedRef = useRef(false);
   const commentatorTrackRef = useRef<RemoteTrack | null>(null);
 
   const setAudioContainer = useCallback((el: HTMLDivElement | null) => {
@@ -293,10 +399,10 @@ export function useRoomAudio(opts: {
   useEffect(() => {
     const id = setInterval(() => {
       const a = analyserRef.current;
-      const track = commentatorTrackRef.current;
+      const hostTrack = commentatorTrackRef.current;
       // a non-running context yields all-zero data — that's "no signal
       // to judge", never "silence"
-      if (!a || a.ctx.state !== "running" || !track || track.isMuted) {
+      if (!a || a.ctx.state !== "running" || !hostTrack || hostTrack.isMuted) {
         silentSinceRef.current = null;
         return;
       }
@@ -309,6 +415,15 @@ export function useRoomAudio(opts: {
         silentSinceRef.current ??= Date.now();
         if (Date.now() - silentSinceRef.current > SILENCE_SECONDS * 1000) {
           flagTech();
+          // the detector only changed the UI, so a room full of listeners
+          // hearing nothing left no trace (29 Nov 2026). Once per session.
+          if (!heardSilenceLoggedRef.current) {
+            heardSilenceLoggedRef.current = true;
+            track("listener_heard_silence", {
+              roomId: opts.roomId,
+              props: { silentSeconds: SILENCE_SECONDS },
+            });
+          }
         }
       } else {
         silentSinceRef.current = null;
@@ -316,7 +431,7 @@ export function useRoomAudio(opts: {
       }
     }, 1000);
     return () => clearInterval(id);
-  }, [flagTech, clearTech]);
+  }, [flagTech, clearTech, opts.roomId]);
 
   /* ----------------------------------------------- sync playback graph */
 
@@ -1048,13 +1163,86 @@ export function useRoomAudio(opts: {
     }
     rawStreamRef.current?.getTracks().forEach((t) => t.stop());
     rawStreamRef.current = null;
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
-      delayNodeRef.current = null;
-    }
+    disposeDelayGraph(delayGraphRef.current);
+    delayGraphRef.current = null;
     setMicStatus("off");
     setMicMuted(false);
+  }
+
+  /** Make `g` the live self-delay graph and watch it: if its context ever
+   *  leaves "running" mid-show (device unplugged, output lost, iOS
+   *  interruption), the published track would turn to digital silence, so we
+   *  swap the raw mic straight back in. */
+  function installDelayGraph(g: DelayGraph) {
+    if (delayGraphRef.current !== g) disposeDelayGraph(delayGraphRef.current);
+    delayGraphRef.current = g;
+    g.ctx.onstatechange = () => {
+      if (delayGraphRef.current !== g || g.ctx.state === "running") return;
+      const reason = `context_${g.ctx.state}`;
+      delayOpRef.current = delayOpRef.current
+        .then(async () => {
+          if (delayGraphRef.current !== g) return;
+          await swapToRawMic();
+          disposeDelayGraph(g);
+          delayGraphRef.current = null;
+          giveUpOnDelay(reason);
+        })
+        .catch((e) => console.error("self-delay fallback failed:", e));
+    };
+  }
+
+  /** Self-delay could not run: turn it off and say so in one line. */
+  function giveUpOnDelay(reason: string) {
+    selfDelayRef.current = 0;
+    setSelfDelayState(0);
+    setMicNotice(DELAY_FALLBACK_NOTICE);
+    track("self_delay_fallback", { roomId: opts.roomId, props: { reason } });
+  }
+
+  /** Publish the raw mic in place of the delayed track (same LiveKit
+   *  publication, so listeners and the recorder never see a gap). */
+  async function swapToRawMic() {
+    const lt = publishedTrackRef.current;
+    const rawTrack = rawStreamRef.current?.getAudioTracks()[0];
+    if (!lt || !rawTrack || lt.mediaStreamTrack === rawTrack) return;
+    // LiveKit's mute is `enabled = false` on the published track; carry it over
+    rawTrack.enabled = !lt.isMuted;
+    await lt.replaceTrack(rawTrack, true);
+  }
+
+  /** Bring the live mic in line with selfDelayRef (dropdown change). */
+  async function applySelfDelay() {
+    const lt = publishedTrackRef.current;
+    const rawTrack = rawStreamRef.current?.getAudioTracks()[0];
+    if (!lt || !rawTrack) return; // not live: startMic applies it
+    const want = selfDelayRef.current;
+    const current = delayGraphRef.current;
+    if (want === 0) {
+      if (current) {
+        await swapToRawMic();
+        disposeDelayGraph(current);
+        delayGraphRef.current = null;
+      }
+      return;
+    }
+    if (current) {
+      current.delay.delayTime.value = want;
+      return;
+    }
+    const g = await buildDelayGraph(rawTrack, want);
+    // the host changed their mind, or the mic stopped, while we waited
+    if (publishedTrackRef.current !== lt || selfDelayRef.current === 0) {
+      disposeDelayGraph(g);
+      return;
+    }
+    if (!g) {
+      giveUpOnDelay("start_timeout");
+      return;
+    }
+    g.delay.delayTime.value = selfDelayRef.current;
+    g.output.enabled = !lt.isMuted;
+    installDelayGraph(g);
+    await lt.replaceTrack(g.output, true);
   }
 
   // `gestured` is false for the automatic start when a host accepts a call-in:
@@ -1109,20 +1297,38 @@ export function useRoomAudio(opts: {
         return;
       }
       rawStreamRef.current = raw;
+      const rawTrack = raw.getAudioTracks()[0];
+      if (!rawTrack) throw new DOMException("no audio track", "NotFoundError");
 
-      // mic -> delay node -> published track; delayTime 0 = passthrough,
-      // adjustable live up to 5s (commentator self-delay)
-      const ctx = new AudioContext();
-      audioCtxRef.current = ctx;
-      const src = ctx.createMediaStreamSource(raw);
-      const delay = ctx.createDelay(6);
-      delay.delayTime.value = opts.isRoomCommentator ? selfDelay : 0;
-      delayNodeRef.current = delay;
-      const dest = ctx.createMediaStreamDestination();
-      src.connect(delay);
-      delay.connect(dest);
+      // Self-delay OFF (the normal case, and every caller): publish the raw
+      // getUserMedia track, no Web Audio anywhere in the path. Self-delay ON:
+      // mic -> delay -> published track, but only once its context is proven
+      // running; otherwise the raw mic goes out and the host is told why.
+      let outgoing: MediaStreamTrack = rawTrack;
+      let graph: DelayGraph | null = null;
+      if (opts.isRoomCommentator && selfDelayRef.current > 0) {
+        graph = await buildDelayGraph(rawTrack, selfDelayRef.current);
+        if (stale()) {
+          disposeDelayGraph(graph);
+          raw.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (graph && selfDelayRef.current === 0) {
+          // switched to Off while the context was starting: stay raw
+          disposeDelayGraph(graph);
+          graph = null;
+        } else if (graph) {
+          graph.delay.delayTime.value = selfDelayRef.current;
+          outgoing = graph.output;
+        } else {
+          giveUpOnDelay("start_timeout");
+        }
+      }
 
-      const track = new LocalAudioTrack(dest.stream.getAudioTracks()[0]);
+      // installed before publishing so a failed publish's cleanup
+      // (stopMicInternal in the catch) also closes the graph
+      if (graph) installDelayGraph(graph);
+      const track = new LocalAudioTrack(outgoing);
       await room.localParticipant.publishTrack(track, {
         source: Track.Source.Microphone,
         dtx: true,
@@ -1172,7 +1378,7 @@ export function useRoomAudio(opts: {
       if (!stale()) micStartingRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connect, selfDelay, opts.isRoomCommentator]);
+  }, [connect, opts.isRoomCommentator]);
 
   /**
    * Ask for the microphone DURING a real user gesture (the "request to talk"
@@ -1227,11 +1433,87 @@ export function useRoomAudio(opts: {
   }, []);
 
   const setSelfDelay = useCallback((seconds: number) => {
+    selfDelayRef.current = seconds;
     setSelfDelayState(seconds);
-    if (delayNodeRef.current) {
-      delayNodeRef.current.delayTime.value = seconds;
-    }
+    setMicNotice(null);
+    delayOpRef.current = delayOpRef.current
+      .then(() => applySelfDelay())
+      .catch((e) => console.error("self-delay change failed:", e));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** One-tap recovery from the silence banner: a fresh getUserMedia + publish. */
+  const restartMic = useCallback(async () => {
+    await stopMicInternal();
+    if (roomRef.current) refreshSpeakers(roomRef.current);
+    await startMic(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startMic, refreshSpeakers]);
+
+  /* ------------------------------------------------ host silence check */
+
+  // While this mic is live and unmuted, ask the LiveKit SERVER whether anyone
+  // on air is being heard. Its speaker levels are measured on the audio that
+  // actually arrived, so a dead context, a muted OS mic, or a broken device all
+  // read as silence here, which no local meter can promise. Anyone else on air
+  // speaking (a caller, a co-host) counts as sound, so a long call never trips
+  // the warning.
+  useEffect(() => {
+    if (micStatus !== "live" || !opts.isRoomCommentator) {
+      setHostSilent(false);
+      return;
+    }
+    const room = roomRef.current;
+    lastHeardRef.current = Date.now();
+    let prevSpeakers = 0;
+    let flagged = false;
+    const onSpeakers = (sp: unknown[]) => {
+      // a change to OR from speaking both mean sound was just heard
+      if (sp.length > 0 || prevSpeakers > 0) lastHeardRef.current = Date.now();
+      prevSpeakers = sp.length;
+    };
+    room?.on(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+    const id = setInterval(() => {
+      const r = roomRef.current;
+      const lt = publishedTrackRef.current;
+      const now = Date.now();
+      if (!lt || lt.isMuted) {
+        // muted on purpose: count from the moment they unmute
+        lastHeardRef.current = now;
+      } else if (
+        r &&
+        (r.localParticipant.isSpeaking ||
+          [...r.remoteParticipants.values()].some((p) => p.isSpeaking))
+      ) {
+        lastHeardRef.current = now;
+      }
+      const silent = now - lastHeardRef.current >= HOST_SILENCE_SECONDS * 1000;
+      if (silent && !flagged) {
+        flagged = true;
+        setHostSilent(true);
+        const g = delayGraphRef.current;
+        const raw = rawStreamRef.current?.getAudioTracks()[0];
+        track("host_mic_silent", {
+          roomId: opts.roomId,
+          props: {
+            seconds: Math.round((now - lastHeardRef.current) / 1000),
+            selfDelay: selfDelayRef.current,
+            delayCtx: g ? g.ctx.state : null,
+            rawReadyState: raw?.readyState ?? null,
+            rawMuted: raw?.muted ?? null,
+            connection: r?.state ?? null,
+          },
+        });
+      } else if (!silent && flagged) {
+        flagged = false;
+        setHostSilent(false);
+      }
+    }, HOST_SILENCE_CHECK_MS);
+    return () => {
+      clearInterval(id);
+      room?.off(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+    };
+  }, [micStatus, opts.isRoomCommentator, opts.roomId]);
 
   useEffect(() => {
     return () => {
@@ -1293,6 +1575,9 @@ export function useRoomAudio(opts: {
     markAccepted,
     selfDelay,
     setSelfDelay,
+    micNotice,
+    hostSilent,
+    restartMic,
     speakers,
     dropSpeaker,
     techDifficulties,
