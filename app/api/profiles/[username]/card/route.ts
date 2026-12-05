@@ -20,7 +20,7 @@ export async function GET(
 
   const { data: profile } = await service
     .from("profiles")
-    .select("user_id, username, role, avatar_url, about")
+    .select("user_id, username, role, avatar_url, about, is_character")
     .eq("username", username)
     .maybeSingle<{
       user_id: string;
@@ -28,12 +28,16 @@ export async function GET(
       role: string;
       avatar_url: string | null;
       about: string | null;
+      is_character: boolean;
     }>();
   if (!profile) {
     return NextResponse.json({ error: "User not found." }, { status: 404 });
   }
 
-  const isHost = profile.role !== "listener";
+  // FR-27.2/27.3: a room character has no fan score (not computed, not shown);
+  // the popover shows "Arseradio character" in the score row's place
+  const isCharacter = profile.is_character === true;
+  const isHost = !isCharacter && profile.role !== "listener";
 
   const [{ count: followers }, { data: stats }] = await Promise.all([
     service
@@ -75,9 +79,10 @@ export async function GET(
     avatarUrl: profile.avatar_url,
     aboutSnippet: isHost && profile.about ? profile.about.slice(0, 100) : null,
     isHost,
+    isCharacter,
     followerCount: followers ?? 0,
-    fanScore: stats?.fan_score ?? 0,
-    matchesAttended: stats?.matches_attended ?? 0,
+    fanScore: isCharacter ? 0 : (stats?.fan_score ?? 0),
+    matchesAttended: isCharacter ? 0 : (stats?.matches_attended ?? 0),
     isSelf,
     signedIn: !!user,
     following,

@@ -8,6 +8,7 @@ import {
 } from "@/lib/db/server";
 import type { Profile, RoomState, SocialPlatform } from "@/lib/db/types";
 import { isReservedUsername } from "@/lib/reserved-usernames";
+import { characterLine } from "@/lib/brand";
 import { isAdmin } from "@/lib/roles";
 import { friendState, hasBlocked, type FriendState } from "@/lib/friends";
 import { loadAttendedMatches } from "@/lib/fanScore";
@@ -110,6 +111,9 @@ export default async function ProfilePage({
   // admins hold every commentator capability (and host rooms), so the
   // commentator profile sections render for both; only listeners never see them
   const isCommentator = profile.role !== "listener";
+  // FR-27.2/27.3: a room character reads "Arseradio character" where the
+  // member-since line would be, and has no fan score or attended history
+  const isCharacter = profile.is_character === true;
 
   const [{ count: followerCount }, upcomingRes] = await Promise.all([
     supabase
@@ -214,9 +218,14 @@ export default async function ProfilePage({
                 {followerCount === 1 ? "follower" : "followers"}
               </span>
             )}
-            <span>Member since {memberSince}</span>
+            {isCharacter ? (
+              <span>{characterLine()}</span>
+            ) : (
+              <span>Member since {memberSince}</span>
+            )}
           </p>
           {/* fan score + matches attended (FR-24.4): ruled stat cells */}
+          {!isCharacter && (
           <div className="mt-3 flex items-center divide-x divide-line border-y border-line">
             <span className="py-1.5 pr-5">
               <span className="font-mono text-lg font-bold tabular-nums">{fanScore}</span>{" "}
@@ -231,6 +240,7 @@ export default async function ProfilePage({
               </span>
             </span>
           </div>
+          )}
         </div>
         {isCommentator && !isOwn && (
           <div className="shrink-0">
@@ -252,7 +262,7 @@ export default async function ProfilePage({
       </div>
 
       {/* friends (FR-23): any signed-in viewer on someone else's profile */}
-      {viewer && !isOwn && (
+      {viewer && !isOwn && !isCharacter && (
         <div className="mt-4">
           <FriendButton
             targetUserId={profile.user_id}
@@ -348,7 +358,7 @@ export default async function ProfilePage({
       {isCommentator && <div aria-hidden="true" data-reserved-stats />}
 
       {/* matches attended (FR-24.3): recent 10, public in v1 */}
-      {attended.length > 0 && (
+      {!isCharacter && attended.length > 0 && (
         <section aria-label="Matches attended" className="mt-8">
           <h2 className="mb-2 border-b-[3px] border-double border-primary pb-1.5 font-mono text-[11px] font-bold tracking-[0.14em] text-secondary uppercase">
             Recent matches

@@ -1,4 +1,5 @@
 import { brand } from "@/lib/brand";
+import { isCharacterUsername } from "@/lib/characterCast";
 
 /**
  * Reserved usernames (FR-18.3). Profiles live at root-level `/{username}`, so
@@ -135,7 +136,15 @@ export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
   brand.name.toLowerCase(),
 ]);
 
-/** True when the (case-insensitive) username may never be registered. */
+/** True when the (case-insensitive) name is a route or infrastructure name.
+ *  These never resolve to a profile page. */
 export function isReservedUsername(username: string): boolean {
   return RESERVED_USERNAMES.has(username.toLowerCase());
+}
+
+/** True when nobody may register the name: reserved route names plus the room
+ *  characters' usernames (FR-27.1). Character names are held, not routes, so
+ *  their profile pages still resolve; only sign-up and rename refuse them. */
+export function isUnavailableUsername(username: string): boolean {
+  return isReservedUsername(username) || isCharacterUsername(username);
 }

@@ -34,6 +34,12 @@ export const brand = {
   emailSenderName: "Arseradio",
 } as const;
 
+/** Disclosure line for a room character's profile and popover (FR-27.2),
+ *  shown where a listener's member-since line would be. */
+export function characterLine(): string {
+  return `${brand.name} character`;
+}
+
 /**
  * Recording file-name template (PRD FR-13.5), e.g.
  * "Arseradio - Arsenal vs Chelsea - 2026-08-15 - 03 Halftime Show.mp3"

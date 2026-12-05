@@ -1,29 +1,18 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { after } from "next/server";
 import { z } from "zod";
-import { channels, publish } from "@/lib/ably";
 import { requireParticipant } from "@/lib/api";
 import { createServiceClient } from "@/lib/db/server";
 import { recomputeUser } from "@/lib/fanScore";
 import { isRoomHost } from "@/lib/roomHosts";
-import type { ChatMessage } from "@/lib/db/types";
+import {
+  CHAT_BODY_MAX,
+  NO_LINK,
+  insertAndPublishChatMessage,
+  type LinkPreview,
+} from "@/lib/roomWrites";
 import { isFetchableUrl, unfurl } from "@/lib/unfurl";
 import type { SupabaseClient } from "@supabase/supabase-js";
-
-type LinkPreview = {
-  link_url: string | null;
-  link_title: string | null;
-  link_description: string | null;
-  link_image: string | null;
-  link_domain: string | null;
-};
-const NO_LINK: LinkPreview = {
-  link_url: null,
-  link_title: null,
-  link_description: null,
-  link_image: null,
-  link_domain: null,
-};
 
 /** Links live in chat now: unfurl the first URL in a message body into a preview
  *  card. Returns the preview fields, or a blocklist error to reject the message
@@ -75,7 +64,7 @@ async function previewForBody(
 
 const bodySchema = z.object({
   roomId: z.uuid(),
-  body: z.string().trim().min(1).max(500),
+  body: z.string().trim().min(1).max(CHAT_BODY_MAX),
   // Phase 11: a threaded reply targets a parent message in the same room
   parentId: z.uuid().optional(),
 });
@@ -173,23 +162,19 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: preview.error }, { status: 422 });
   }
 
-  const { data: message, error } = await service
-    .from("chat_messages")
-    .insert({
-      room_id: roomId,
-      user_id: caller.userId,
-      body,
-      is_waiting_room: room.state === "waiting",
-      parent_id: parentId ?? null,
-      ...preview.fields,
-    })
-    .select("*, author:profiles!chat_messages_user_id_fkey(username, role, avatar_url)")
-    .single<ChatMessage>();
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  // shared persist-then-publish (also used by the room characters, FR-27.11)
+  const sent = await insertAndPublishChatMessage(service, {
+    roomId,
+    userId: caller.userId,
+    body,
+    parentId: parentId ?? null,
+    isWaitingRoom: room.state === "waiting",
+    link: preview.fields,
+  });
+  if (!sent.ok) {
+    return NextResponse.json({ error: sent.error }, { status: 500 });
   }
-
-  await publish(channels.chat(roomId), "message", message);
+  const message = sent.row;
 
   // FR-24.5: a new comment bumps the author's fan score (nightly cron heals)
   after(() => recomputeUser(createServiceClient(), caller.userId));

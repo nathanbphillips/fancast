@@ -36,13 +36,16 @@ export async function GET(
   const supabase = await createSupabaseServerClient();
   const { data: room } = await supabase
     .from("rooms")
-    .select("state, broadcast_start, chat_open, links_open, hls_url, commentator_id")
+    .select(
+      "state, broadcast_start, chat_open, links_open, characters_on, hls_url, commentator_id",
+    )
     .eq("id", id)
     .maybeSingle<{
       state: string;
       broadcast_start: string | null;
       chat_open: boolean;
       links_open: boolean;
+      characters_on: boolean;
       hls_url: string | null;
       commentator_id: string;
     }>();
@@ -109,7 +112,7 @@ export async function GET(
   const [{ data: qs }, { data: bulletinRow }] = await Promise.all([
     service
       .from("questions")
-      .select("*, author:profiles!questions_user_id_fkey(username, role, avatar_url)")
+      .select("*, author:profiles!questions_user_id_fkey(username, role, avatar_url, is_character)")
       .eq("room_id", id)
       .neq("status", "dismissed")
       .order("created_at", { ascending: false })
@@ -151,6 +154,8 @@ export async function GET(
     broadcastStart: room.broadcast_start,
     chatOpen: room.chat_open,
     linksOpen: room.links_open,
+    // FR-27.4 host switch, reconstructable after reconnect
+    charactersOn: room.characters_on,
     hlsUrl: room.hls_url,
     // recording pause (founder 2026-08-22): reconstructable after reconnect
     recordingPausedSince: recordingPause.paused ? recordingPause.since : null,

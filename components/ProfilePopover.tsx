@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Avatar } from "@/components/Avatar";
+import { characterLine } from "@/lib/brand";
 
 /**
  * In-room profile popover (FR-26). Tapping a chat avatar or host badge opens a
@@ -17,6 +18,8 @@ type Card = {
   avatarUrl: string | null;
   aboutSnippet: string | null;
   isHost: boolean;
+  /** FR-27.2: a room character; the score row reads "{brand} character" */
+  isCharacter?: boolean;
   followerCount: number;
   fanScore: number;
   matchesAttended: number;
@@ -202,9 +205,11 @@ export function ProfilePopover({
                     {card.username}
                   </Link>
                   <p className="text-[11px] text-secondary tabular-nums">
-                    {card.isHost
-                      ? `${card.followerCount} follower${card.followerCount === 1 ? "" : "s"}`
-                      : `Fan score ${card.fanScore} · ${card.matchesAttended} attended`}
+                    {card.isCharacter
+                      ? characterLine()
+                      : card.isHost
+                        ? `${card.followerCount} follower${card.followerCount === 1 ? "" : "s"}`
+                        : `Fan score ${card.fanScore} · ${card.matchesAttended} attended`}
                   </p>
                 </div>
               </div>
@@ -216,7 +221,7 @@ export function ProfilePopover({
               )}
 
               <div className="mt-3 flex items-center gap-2">
-                {!card.signedIn ? (
+                {card.isCharacter ? null : !card.signedIn ? (
                   <Link
                     href="/signin"
                     className="btn-grad-red flex-1 px-3 py-1.5 text-center text-xs font-bold"

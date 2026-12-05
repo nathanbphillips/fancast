@@ -162,6 +162,10 @@ type Props = {
   initialBroadcastStart: string | null;
   initialChatOpen: boolean;
   initialLinksOpen: boolean;
+  /** FR-27.4: room characters can run here (desk shows the switch) */
+  charactersAvailable: boolean;
+  /** FR-27.4: rooms.characters_on */
+  initialCharactersOn: boolean;
   initialHlsUrl: string | null;
   /** ISO time the recording was paused at, null when recording normally */
   initialRecordingPausedSince: string | null;
@@ -269,6 +273,8 @@ export function RealtimeRoom(props: Props) {
   );
   const [chatOpen, setChatOpen] = useState(props.initialChatOpen);
   const [linksOpen, setLinksOpen] = useState(props.initialLinksOpen);
+  // FR-27.4 room characters host switch; DB is truth, control event + snapshot
+  const [charactersOn, setCharactersOn] = useState(props.initialCharactersOn);
   const [hlsUrl, setHlsUrl] = useState(props.initialHlsUrl);
   // recording pause (founder 2026-08-22): shared host state, DB is truth
   const [recordingPausedSince, setRecordingPausedSince] = useState<string | null>(
@@ -316,6 +322,7 @@ export function RealtimeRoom(props: Props) {
   const lastRecordingTsRef = useRef(""); // newest `recording` event ts seen
   const lastOverrideTsRef = useRef(""); // newest `stat_overrides` event ts seen
   const lastBulletinTsRef = useRef(""); // newest `bulletin` event ts seen
+  const lastCharactersTsRef = useRef(""); // newest `characters` event ts seen
   const lastQuestionTsRef = useRef(0); // newest question event Ably timestamp
   const pendingOverrideRef = useRef(false); // an optimistic override save is in flight
   const hasConnectedRef = useRef(false); // skip rehydrate on the first connect
@@ -518,6 +525,7 @@ export function RealtimeRoom(props: Props) {
       const recTsBefore = lastRecordingTsRef.current;
       const bulTsBefore = lastBulletinTsRef.current;
       const qTsBefore = lastQuestionTsRef.current;
+      const charTsBefore = lastCharactersTsRef.current;
       try {
         const res = await fetch(`/api/rooms/${room.id}/snapshot`, {
           cache: "no-store",
@@ -532,6 +540,7 @@ export function RealtimeRoom(props: Props) {
           broadcastStart: string | null;
           chatOpen: boolean;
           linksOpen: boolean;
+          charactersOn?: boolean;
           hlsUrl: string | null;
           recordingPausedSince?: string | null;
           clockEvents: ClockEventInput[];
@@ -568,6 +577,9 @@ export function RealtimeRoom(props: Props) {
         setBroadcastStart(s.broadcastStart);
         setChatOpen(s.chatOpen);
         setLinksOpen(s.linksOpen);
+        // a `characters` event that landed mid-fetch is newer than the read
+        if (s.charactersOn !== undefined && lastCharactersTsRef.current === charTsBefore)
+          setCharactersOn(s.charactersOn);
         setHlsUrl(s.hlsUrl);
         // same guard as `state`: a pause/resume that landed mid-fetch is newer
         // than the snapshot that was read before it
@@ -784,6 +796,13 @@ export function RealtimeRoom(props: Props) {
       setChatOpen(c);
       setLinksOpen(l);
     });
+    control.subscribe("characters", (msg) => {
+      const d = msg.data as { on: boolean; ts?: string };
+      // rewind can replay history: an older switch never wins
+      if (d.ts && d.ts < lastCharactersTsRef.current) return;
+      if (d.ts) lastCharactersTsRef.current = d.ts;
+      setCharactersOn(d.on);
+    });
     control.subscribe("radio", (msg) => {
       setHlsUrl((msg.data as { url: string }).url);
     });
@@ -915,7 +934,11 @@ export function RealtimeRoom(props: Props) {
 
   const isLive = ["live_1h", "live_2h", "extra_time"].includes(roomState);
   const audioLive = INPUTS_OPEN.includes(roomState);
-  const newQuestionCount = questions.filter((q) => q.status === "new").length;
+  // host-facing activity number: room characters' questions never count
+  // toward it (FR-27.3), though they still appear in the list
+  const newQuestionCount = questions.filter(
+    (q) => q.status === "new" && !q.author?.is_character,
+  ).length;
 
   // Audio autoplay (founder 2026-08-05): once a listener has listened on this
   // browser, start the commentary automatically whenever the host is live — no
@@ -1289,6 +1312,26 @@ export function RealtimeRoom(props: Props) {
       .catch(() => {
         if (rollback) setQuestions(rollback);
       });
+  };
+
+  /** FR-27.4 production desk "Characters: on/off". Optimistic; the server's
+   *  `characters` control event keeps co-hosts in step. */
+  const toggleCharacters = async (next: boolean): Promise<boolean> => {
+    const prev = charactersOn;
+    setCharactersOn(next);
+    try {
+      const res = await fetch(`/api/rooms/${room.id}/characters`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on: next }),
+      });
+      if (!res.ok) throw new Error("characters toggle failed");
+      return true;
+    } catch {
+      setCharactersOn(prev);
+      roomToast(`Couldn't switch characters ${next ? "on" : "off"}.`);
+      return false;
+    }
   };
 
   const pushBulletin = async (body: string): Promise<boolean> => {
@@ -2732,6 +2775,11 @@ export function RealtimeRoom(props: Props) {
               onPushBulletin={pushBulletin}
               lastBulletin={bulletin}
               rsvpCount={null}
+              characters={
+                props.charactersAvailable
+                  ? { on: charactersOn, onToggle: toggleCharacters }
+                  : null
+              }
             />
           ) : (
             <div className="space-y-7">
