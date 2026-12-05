@@ -184,10 +184,14 @@ export function planSendTimes(
   const spacing = cfg.minSpacingSec * 1000;
   const end = now + cfg.tickWindowSec * 1000;
   let earliest = Math.max(now, (lastRoomPostAt ?? -Infinity) + spacing);
+  if (earliest > end) return [];
+  // plan only as many as the window can hold at minimum spacing; the rest
+  // wait for a later tick (never bunched, never all dropped for one too many)
+  const n = Math.min(count, Math.floor((end - earliest) / spacing) + 1);
   const times: number[] = [];
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < n; i++) {
     if (earliest > end) break;
-    const remainingSlots = count - i;
+    const remainingSlots = n - i;
     // leave room for the rest at minimum spacing
     const latest = end - (remainingSlots - 1) * spacing;
     if (latest < earliest) break;

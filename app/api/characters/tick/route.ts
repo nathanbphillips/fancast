@@ -57,7 +57,27 @@ export async function POST(req: NextRequest) {
   const rooms = await loadEligibleCharacterRooms(service);
   if (rooms.length === 0) return NextResponse.json({ rooms: 0 });
   after(async () => {
-    await runCharacterTick(service, rooms);
+    const reports = await runCharacterTick(service, rooms);
+    // one line per room in the Vercel logs (no message text)
+    for (const r of reports) {
+      console.log(
+        "character tick",
+        JSON.stringify({
+          room: r.roomId,
+          skipped: r.skipped,
+          tier: r.tier,
+          due: r.due?.length,
+          budget: r.budget,
+          hold: r.holdOpen,
+          posts: r.blueskyPosts,
+          drafts: r.drafts?.length,
+          rejected: r.rejected?.map((x) => x.reason),
+          sent: r.sent,
+          costUsd: r.usage?.costUsd,
+          ms: r.ms,
+        }),
+      );
+    }
   });
   return NextResponse.json({ rooms: rooms.length }, { status: 202 });
 }

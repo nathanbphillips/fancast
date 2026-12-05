@@ -188,8 +188,16 @@ test("send times: 8s apart, after the last room post, inside the tick", () => {
 });
 test("send times: never bunched to fit, returns fewer instead", () => {
   const times = planSendTimes(10, T0, T0, () => 0.999);
-  assert.ok(times.length < 10);
+  assert.ok(times.length >= 1 && times.length < 10);
   for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 8 * S);
+  // the live tick has ~20s left after the model call: 4 due, 3 fit (Phase D bug)
+  for (const r of [0, 0.5, 0.999]) {
+    const short = planSendTimes(4, T0, null, () => r, { ...cfg, tickWindowSec: 20 });
+    assert.equal(short.length, 3);
+    for (let i = 1; i < short.length; i++) assert.ok(short[i] - short[i - 1] >= 8 * S);
+    assert.ok(short.every((t) => t <= T0 + 20 * S));
+  }
+  assert.equal(planSendTimes(2, T0, null, Math.random, { ...cfg, tickWindowSec: 5 }).length, 1);
 });
 
 // ------------------------------------------------------------ replies (27.6/27.7)
