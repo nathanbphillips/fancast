@@ -974,7 +974,11 @@ export function HostAudioAlerts({
   if (!hostSilent && recorder === "ok") return null;
 
   return (
-    <div className="flex w-full flex-col gap-2">
+    // lg:pr-44 keeps both banners clear of the floating "Report a bug" button,
+    // which is pinned bottom-right on desktop exactly where the banner's right
+    // end lands once it grows the dock (founder 2026-12-05). Mobile docks this
+    // bar at the TOP of the screen, so it never meets that button.
+    <div className="flex w-full flex-col gap-2 lg:pr-44">
       {hostSilent && (
         <div
           role="alert"
