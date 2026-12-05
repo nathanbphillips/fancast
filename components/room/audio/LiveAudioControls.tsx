@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { track } from "@/lib/track";
 import { Avatar } from "@/components/Avatar";
 import { RadioToggle } from "@/components/RadioToggle";
 import { CallerActions } from "../CallerActions";
@@ -790,6 +791,7 @@ export function MicControls({
   micStatus,
   micMuted,
   micError,
+  micNotice,
   selfDelay,
   onStart,
   onStop,
@@ -798,6 +800,9 @@ export function MicControls({
 }: {
   micStatus: MicStatus;
   micMuted: boolean;
+  /** one line when self-delay had to be dropped (the browser's audio engine
+   *  would not start, so the raw mic went out instead) */
+  micNotice?: string | null;
   /** why the mic didn't start. Without this the host's button just flips back to
    *  "Start mic" and Start Broadcast stays disabled with no stated reason — the
    *  one person whose failure blocks the show flying blind (review 2026-08-05) */
@@ -870,6 +875,138 @@ export function MicControls({
           ))}
         </select>
       </label>
+      {micNotice && (
+        <p role="status" className="max-w-[260px] text-[11px] leading-snug text-red">
+          {micNotice}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Host-only "are they actually hearing me" banners (2026-12-05, after the 29
+ * Nov show recorded 2h49m of digital silence while every light was green).
+ * Two independent checks, because they fail in different places:
+ *  - mic: the LiveKit server has heard nobody on air for 21s while the host's
+ *    mic is live and unmuted (computed in useRoomAudio, passed in here);
+ *  - recorder: the newest ~30 radio segments, measured server-side with ffmpeg
+ *    every 60s. Silent twice in a row, or no new segment for 30s, is shown.
+ */
+const RECORDER_POLL_MS = 60_000;
+const RECORDER_STALL_SECONDS = 30;
+
+export function HostAudioAlerts({
+  roomId,
+  hostSilent,
+  onRestartMic,
+  micLiveUnmuted,
+  recorderActive,
+}: {
+  roomId: string;
+  hostSilent: boolean;
+  onRestartMic: () => Promise<void> | void;
+  /** silent-recording warnings only mean something while the host is talking */
+  micLiveUnmuted: boolean;
+  /** the room is in a recording state and the egress has started */
+  recorderActive: boolean;
+}) {
+  const [restarting, setRestarting] = useState(false);
+  const [recorder, setRecorder] = useState<"ok" | "silent" | "stalled">("ok");
+  const micLiveRef = useRef(micLiveUnmuted);
+  useEffect(() => {
+    micLiveRef.current = micLiveUnmuted;
+  }, [micLiveUnmuted]);
+
+  useEffect(() => {
+    if (!recorderActive) {
+      setRecorder("ok");
+      return;
+    }
+    let cancelled = false;
+    let silentStreak = 0;
+    let emptyStreak = 0;
+    let shown: "ok" | "silent" | "stalled" = "ok";
+    const show = (next: "ok" | "silent" | "stalled", props?: Record<string, unknown>) => {
+      if (next === shown) return;
+      shown = next;
+      setRecorder(next);
+      if (next !== "ok") track(`recorder_${next}`, { roomId, props });
+    };
+    async function check() {
+      const res = await fetch(`/api/recordings/recorder-check?room=${roomId}`, {
+        signal: AbortSignal.timeout(45_000),
+      }).catch(() => null);
+      if (cancelled || !res?.ok) return; // a failed check says nothing either way
+      const body = (await res.json().catch(() => null)) as {
+        segments: number;
+        silent: boolean | null;
+        level: number | null;
+        newestAgeSeconds: number | null;
+      } | null;
+      if (cancelled || !body) return;
+      // nothing uploaded yet: the egress needs a moment after Start Broadcast,
+      // so only a second empty check in a row counts as stalled
+      if (body.segments === 0) {
+        emptyStreak += 1;
+        if (emptyStreak >= 2) show("stalled", { segments: 0 });
+        return;
+      }
+      emptyStreak = 0;
+      if ((body.newestAgeSeconds ?? 0) > RECORDER_STALL_SECONDS) {
+        show("stalled", { newestAgeSeconds: body.newestAgeSeconds });
+        return;
+      }
+      // a muted host is SUPPOSED to record silence: judge only while talking
+      if (body.silent && micLiveRef.current) silentStreak += 1;
+      else silentStreak = 0;
+      if (silentStreak >= 2) show("silent", { level: body.level });
+      else show("ok");
+    }
+    void check();
+    const id = setInterval(() => void check(), RECORDER_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [roomId, recorderActive]);
+
+  if (!hostSilent && recorder === "ok") return null;
+
+  return (
+    <div className="flex w-full flex-col gap-2">
+      {hostSilent && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 border-2 border-red bg-red-fill px-4 py-3 text-on-red"
+        >
+          <p className="min-w-0 flex-1 text-base font-bold lg:text-lg">
+            Listeners can&apos;t hear you. Your mic is sending silence.
+          </p>
+          <button
+            type="button"
+            disabled={restarting}
+            onClick={async () => {
+              setRestarting(true);
+              try {
+                await onRestartMic();
+              } finally {
+                setRestarting(false);
+              }
+            }}
+            className="h-11 shrink-0 border-2 border-on-red px-5 text-sm font-bold disabled:opacity-60"
+          >
+            {restarting ? "Restarting…" : "Restart mic"}
+          </button>
+        </div>
+      )}
+      {recorder !== "ok" && (
+        <div role="alert" className="border-2 border-red bg-canvas px-4 py-3 text-red">
+          <p className="text-base font-bold lg:text-lg">
+            {recorder === "stalled" ? "The recorder has stalled." : "The recording is silent."}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

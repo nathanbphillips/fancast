@@ -1030,6 +1030,115 @@ export async function processRecording(
   }
 }
 
+/**
+ * Live recorder check (2026-12-05, after the 29 Nov show recorded 2h49m of
+ * digital silence). Measures the newest ~30 one-second radio segments with the
+ * same ffmpeg filters as processRecording, so the host hears about a silent or
+ * stalled recorder DURING the show instead of after it. Callers must run in a
+ * route whose bundle force-includes ffmpeg (next.config.ts, keyed per route).
+ */
+export const RECORDER_CHECK_SEGMENTS = 30;
+
+export type RecorderCheck = {
+  /** how many segments were measured; 0 = the recorder has written nothing */
+  segments: number;
+  /** null when the audio could not be measured (no verdict either way) */
+  silent: boolean | null;
+  /** mean level in dB over the measured window, null when unmeasured */
+  level: number | null;
+  /** audible seconds in the window (ffmpeg silencedetect at -50 dB) */
+  audibleSeconds: number | null;
+  /** seconds since the newest segment landed in storage */
+  newestAgeSeconds: number | null;
+};
+
+export async function measureRecentRadio(
+  service: SupabaseClient,
+  roomId: string,
+): Promise<RecorderCheck> {
+  // newest first by upload time: lexical name order puts seg_10 before seg_9
+  const { data, error } = await service.storage.from(RADIO_BUCKET).list(roomId, {
+    limit: RECORDER_CHECK_SEGMENTS * 2,
+    sortBy: { column: "created_at", order: "desc" },
+  });
+  if (error) throw new Error(`segment listing failed: ${error.message}`);
+  const recent = (data ?? [])
+    .filter(
+      (o) =>
+        /^seg_\d+\.ts$/.test(o.name) &&
+        ((o.metadata as { size?: number } | null)?.size ?? 0) > 0,
+    )
+    .map((o) => ({
+      name: o.name,
+      idx: Number(o.name.match(/\d+/)![0]),
+      at: Date.parse(o.created_at ?? o.updated_at ?? ""),
+    }))
+    .sort((a, b) => b.idx - a.idx)
+    .slice(0, RECORDER_CHECK_SEGMENTS);
+  if (recent.length === 0) {
+    return { segments: 0, silent: null, level: null, audibleSeconds: null, newestAgeSeconds: null };
+  }
+  const newestAt = Math.max(...recent.map((s) => s.at).filter(Number.isFinite));
+  const newestAgeSeconds = Number.isFinite(newestAt)
+    ? Math.max(0, Math.round((Date.now() - newestAt) / 1000))
+    : null;
+
+  // playback order, downloaded in parallel (each is ~16KB)
+  const ordered = recent.reverse();
+  const parts = await Promise.all(
+    ordered.map(async (s) => {
+      const { data: blob } = await service.storage
+        .from(RADIO_BUCKET)
+        .download(`${roomId}/${s.name}`);
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+    }),
+  );
+  const present = parts.filter((p): p is Uint8Array<ArrayBuffer> => p !== null);
+  if (present.length === 0) {
+    return { segments: 0, silent: null, level: null, audibleSeconds: null, newestAgeSeconds };
+  }
+
+  const work = await mkdtemp(join(tmpdir(), "reccheck-"));
+  try {
+    const file = join(work, "recent.ts");
+    // contiguous MPEG-TS from one muxer concatenates cleanly (processRecording)
+    await writeFile(file, Buffer.concat(present));
+    let stderr = "";
+    try {
+      ({ stderr } = await run(
+        FFMPEG,
+        [
+          "-hide_banner",
+          "-f", "mpegts",
+          "-i", file,
+          "-af", "silencedetect=noise=-50dB:d=1,volumedetect",
+          "-f", "null", "-",
+        ],
+        { timeout: 20_000, maxBuffer: 1 << 24 },
+      ));
+    } catch (e) {
+      stderr = String((e as { stderr?: string }).stderr ?? "");
+    }
+    const m = parseMeasure(stderr);
+    if (!m || m.meanDb === null) {
+      return { segments: present.length, silent: null, level: null, audibleSeconds: null, newestAgeSeconds };
+    }
+    // digital zero (the 29 Nov failure) measures -91 dB; faint room hiss on a
+    // working mic measured about -60 in testing, so the cut sits at -70 with
+    // margin both ways. Under a second audible in the window also counts.
+    const silent = m.meanDb < -70 || m.audible < 1;
+    return {
+      segments: present.length,
+      silent,
+      level: Math.round(m.meanDb * 10) / 10,
+      audibleSeconds: Math.round(m.audible * 10) / 10,
+      newestAgeSeconds,
+    };
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function markEmpty(service: SupabaseClient, recId: string) {
   await service.from("recordings").update({ status: "empty" }).eq("id", recId);
   return { status: "empty", segments: 0 };

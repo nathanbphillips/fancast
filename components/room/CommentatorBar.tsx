@@ -52,8 +52,11 @@ export function CommentatorBar({
   clockControls,
   recordingControls,
   roster,
+  alerts,
   startDisabled = false,
 }: {
+  /** full-width "listeners can't hear you" / recorder banners, shown first */
+  alerts?: React.ReactNode;
   roomId: string;
   state: RoomState;
   requests: TalkRequest[];
@@ -184,6 +187,7 @@ export function CommentatorBar({
 
   return (
     <div className="flex min-h-[70px] flex-wrap items-center gap-3 px-4 py-2">
+      {alerts}
       <div className="shrink-0">
         <p className="font-mono text-[11px] font-bold tracking-[0.1em] text-secondary uppercase lg:text-[12.5px]">
           Status
