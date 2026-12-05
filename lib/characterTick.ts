@@ -266,6 +266,7 @@ async function tickRoom(
       .select("body, created_at")
       .eq("user_id", s.userId)
       .is("deleted_at", null)
+      .is("hidden_by", null)
       .order("created_at", { ascending: false })
       .limit(HISTORY_PER_CHARACTER);
     speakers.push({

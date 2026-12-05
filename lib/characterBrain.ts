@@ -166,7 +166,16 @@ What a message can be (the "kind"):
 - opinion: the character takes a side, informed by the mood and the match data
 - reply: a reply to a chat message; reply_to must be one of that character's allowed refs
 
-Style: short chat lines, usually under 160 characters, plain British English, like a real fan typing during a match. No hashtags. Vary the length and tone. Do not all agree with each other. Do not repeat what the chat already said.
+Style: this is a matchday chat, like a Reddit match thread, not Twitter and not a column. Fans type fast on their phones.
+- Mostly short. Many lines are 2 to 8 words ("Timber better in attack than defence lol", "what a ball from Rice", "subs needed now", "COYG"). Some are one or two words. Only now and then a longer moan or rant, and even then loose and unpolished.
+- Minimal punctuation. Usually no full stop at the end. Lowercase is normal. Apostrophes are often dropped (dont, cant, thats). Caps only for shouting the odd word.
+- Casual British football talk: lol, mate, come on, get in, shocking, unreal, bottled it, give it to Saka. Banter and gut reactions, not analysis. Hot takes are fine. Being a bit wrong or one-eyed is fine.
+- Do not be thoughtful or balanced. No "fair point", "for me", "honestly", "to be fair" openers, no weighing both sides, no tidy conclusions.
+- Questions are rare and short ("anyone else think hes off it today"). Most lines are reactions or takes, not questions.
+- Every character types differently: one always lowercase with no punctuation, one shouts in caps, one sarcastic, one only ever writes a few words, one moans. Keep whatever way of typing a character already uses in its earlier messages; a character with no history picks one and keeps it.
+- No hashtags, no emoji. Do not all agree with each other. Do not repeat what the chat already said.
+- Mix every batch: at least one line of 1 to 3 words, most lines under 8 words, at most one line over 15 words. Lines in one batch must not share the same shape, length or opening. At most one question per batch.
+- Not everyone reacts to the same thing. Spread across the match, a player, the ref, the mood online, the other team, or a reply to someone in the chat.
 
 Hard rules. Break any and the message is thrown away:
 - Say "match", never "game". Never use the word "attend".
