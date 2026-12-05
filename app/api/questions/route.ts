@@ -3,7 +3,8 @@ import { z } from "zod";
 import { channels, publish } from "@/lib/ably";
 import { requireParticipant } from "@/lib/api";
 import { createServiceClient } from "@/lib/db/server";
-import type { Question, RoomState } from "@/lib/db/types";
+import type { RoomState } from "@/lib/db/types";
+import { QUESTION_BODY_MAX, insertAndPublishQuestion } from "@/lib/roomWrites";
 import { rateLimit } from "@/lib/ratelimit";
 import { isAdmin } from "@/lib/roles";
 import { isRoomHost } from "@/lib/roomHosts";
@@ -19,7 +20,7 @@ const OPEN_STATES: RoomState[] = [
 
 const submitSchema = z.object({
   roomId: z.uuid(),
-  body: z.string().trim().min(1).max(280),
+  body: z.string().trim().min(1).max(QUESTION_BODY_MAX),
 });
 
 const updateSchema = z.object({
@@ -64,21 +65,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { data: question, error } = await service
-    .from("questions")
-    .insert({
-      room_id: room.id,
-      user_id: caller.userId,
-      body: parsed.data.body,
-    })
-    .select("*, author:profiles!questions_user_id_fkey(username, role, avatar_url)")
-    .single<Question>();
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  // shared persist-then-publish (also used by the room characters, FR-27.6)
+  const sent = await insertAndPublishQuestion(service, {
+    roomId: room.id,
+    userId: caller.userId,
+    body: parsed.data.body,
+  });
+  if (!sent.ok) {
+    return NextResponse.json({ error: sent.error }, { status: 500 });
   }
-
-  await publish(channels.chat(room.id), "question", question);
-  return NextResponse.json({ question }, { status: 201 });
+  return NextResponse.json({ question: sent.row }, { status: 201 });
 }
 
 /** Acknowledge (= answered on air, stamps answered_at) or dismiss - host or

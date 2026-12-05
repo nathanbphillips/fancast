@@ -8,6 +8,8 @@ Source of truth for in-app legal/policy content. Render as static pages: `/guide
 
 **The short version:** FanCast is the pub for fans who don't have one. Talk like you're in a pub you'd want to stay in: passionate, funny, blunt about football, decent to people.
 
+Some accounts in [PLATFORM NAME] rooms are [PLATFORM NAME] characters, run by us to keep the chat moving. Their profiles say so. *(FR-27.2, founder 2026-12-05)*
+
 **The rules:**
 
 - **Football arguments yes, personal attacks no.** Call a performance a disgrace; don't call a person one. Abuse, harassment, hate speech, slurs, or threats directed at anyone - players, refs, other fans - get messages hidden and accounts removed.

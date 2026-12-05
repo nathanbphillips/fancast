@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import { sendWelcomeEmail } from "@/lib/notify/transactional";
 import { config } from "@/lib/config";
-import { isReservedUsername } from "@/lib/reserved-usernames";
+import { isUnavailableUsername } from "@/lib/reserved-usernames";
 import {
   createSupabaseServerClient,
   createServiceClient,
@@ -20,8 +20,8 @@ const usernameSchema = z
   )
   // FR-18.3: profiles live at root /{username}, so route names can never be
   // usernames (enforced at create AND change; migration 0026 asserted no
-  // existing collision)
-  .refine((u) => !isReservedUsername(u), {
+  // existing collision). Room character names are held too (FR-27.1).
+  .refine((u) => !isUnavailableUsername(u), {
     message: "That username isn't available.",
   });
 

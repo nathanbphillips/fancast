@@ -88,6 +88,8 @@ type ProductionDeskProps = {
   onPushBulletin: (body: string) => Promise<boolean>;
   lastBulletin: { body: string; createdAt: string } | null;
   rsvpCount: number | null;
+  /** FR-27.4 "Characters: on/off"; null in rooms characters never run in */
+  characters?: { on: boolean; onToggle: (next: boolean) => Promise<boolean> } | null;
 };
 
 function DeskLabel({ children }: { children: React.ReactNode }) {
@@ -112,8 +114,10 @@ export function ProductionDesk({
   onPushBulletin,
   lastBulletin,
   rsvpCount,
+  characters,
 }: ProductionDeskProps) {
   const [draft, setDraft] = useState("");
+  const [charactersBusy, setCharactersBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [pushError, setPushError] = useState(false);
   const [rsvps, setRsvps] = useState<{ names: string[]; count: number } | null>(
@@ -187,6 +191,38 @@ export function ProductionDesk({
       ) : null}
 
       <DeskLabel>Production</DeskLabel>
+      {characters ? (
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span className="text-[13.5px] leading-[1.5] text-secondary">
+            Room characters keep the chat moving when it&apos;s quiet.
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={characters.on}
+            disabled={charactersBusy}
+            onClick={async () => {
+              setCharactersBusy(true);
+              try {
+                await characters.onToggle(!characters.on);
+              } finally {
+                setCharactersBusy(false);
+              }
+            }}
+            className={`flex h-9 shrink-0 items-center gap-1.5 border px-3 text-xs font-semibold disabled:opacity-60 ${
+              characters.on
+                ? "border-green text-green"
+                : "border-line bg-canvas text-secondary hover:text-primary"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${characters.on ? "bg-green" : "bg-line"}`}
+            />
+            Characters: {characters.on ? "on" : "off"}
+          </button>
+        </div>
+      ) : null}
       <form onSubmit={submitBulletin} className="flex mt-2 border-b-2 border-primary">
         <input
           type="text"

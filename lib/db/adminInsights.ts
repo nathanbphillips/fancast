@@ -122,7 +122,9 @@ export async function loadAdminInsights(): Promise<AdminInsights> {
     eventStats,
     authRes,
   ] = await Promise.all([
-    service.from("profiles").select("user_id, username, role, standing, created_at"),
+    service
+      .from("profiles")
+      .select("user_id, username, role, standing, created_at, is_character"),
     service.from("profile_stats").select("user_id, fan_score, matches_attended, comments_count"),
     service
       .from("rooms")
@@ -141,14 +143,27 @@ export async function loadAdminInsights(): Promise<AdminInsights> {
     service.auth.admin.listUsers({ page: 1, perPage: 1000 }),
   ]);
 
-  type Stat = { user_id: string; fan_score: number; matches_attended: number; comments_count: number };
-  const statByUser = new Map<string, Stat>(
-    (stats ?? []).map((s) => [s.user_id as string, s as Stat]),
+  // FR-27.3: room characters are not users. Drop their profiles, their auth
+  // rows and any stats row before a single KPI, funnel or chart is computed.
+  const characterIds = new Set(
+    (profiles ?? []).filter((p) => p.is_character).map((p) => p.user_id as string),
+  );
+  const realProfiles = (profiles ?? []).filter(
+    (p) => !characterIds.has(p.user_id as string),
   );
 
-  const authUsers = authRes.data?.users ?? [];
+  type Stat = { user_id: string; fan_score: number; matches_attended: number; comments_count: number };
+  const statByUser = new Map<string, Stat>(
+    (stats ?? [])
+      .filter((s) => !characterIds.has(s.user_id as string))
+      .map((s) => [s.user_id as string, s as Stat]),
+  );
+
+  const authUsers = (authRes.data?.users ?? []).filter(
+    (u) => !characterIds.has(u.id),
+  );
   const authById = new Map(authUsers.map((u) => [u.id, u]));
-  const moreUsers = authUsers.length >= 1000;
+  const moreUsers = (authRes.data?.users ?? []).length >= 1000;
 
   // listening seconds: total (incl. anon) + per registered user; and each
   // registered user's activity days (for week-1 retention)
@@ -182,7 +197,7 @@ export async function loadAdminInsights(): Promise<AdminInsights> {
   for (const h of hostRows ?? [])
     addHost(h.user_id as string, h.room_id as string);
 
-  const users: UserInsight[] = (profiles ?? [])
+  const users: UserInsight[] = realProfiles
     .map((p) => {
       const st = statByUser.get(p.user_id as string);
       const au = authById.get(p.user_id as string);

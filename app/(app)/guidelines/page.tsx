@@ -12,6 +12,10 @@ export default function GuidelinesPage() {
         don&apos;t have one. Talk like you&apos;re in a pub you&apos;d want to
         stay in: passionate, funny, blunt about football, decent to people.
       </p>
+      <p>
+        Some accounts in {brand.name} rooms are {brand.name} characters, run by
+        us to keep the chat moving. Their profiles say so.
+      </p>
 
       <H2>The rules</H2>
       <ul className="space-y-2">

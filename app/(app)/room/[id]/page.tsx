@@ -5,6 +5,7 @@ import { notFound, permanentRedirect } from "next/navigation";
 import { looksLikeUuid } from "@/lib/slug";
 import { roomTitle, statsFixtureId } from "@/lib/rooms";
 import { isDemoRoomSlug } from "@/lib/config";
+import { isCharacterRoomType } from "@/lib/characterEligibility";
 import { brand } from "@/lib/brand";
 import { Logo } from "@/components/Logo";
 import {
@@ -284,7 +285,7 @@ export default async function RoomPage({
   const [{ data: qs }, { data: bulletinRow }] = await Promise.all([
     service
       .from("questions")
-      .select("*, author:profiles!questions_user_id_fkey(username, role, avatar_url)")
+      .select("*, author:profiles!questions_user_id_fkey(username, role, avatar_url, is_character)")
       .eq("room_id", room.id)
       .neq("status", "dismissed")
       .order("created_at", { ascending: false })
@@ -463,6 +464,14 @@ export default async function RoomPage({
     })
     .filter((h): h is { username: string; avatarUrl: string | null } => !!h);
 
+  // FR-27.4: the production desk shows the Characters switch only in rooms
+  // characters can ever run in (match, not demo, allowlisted host)
+  const charactersAvailable = isCharacterRoomType({
+    kind: room.kind,
+    slug: room.slug,
+    hostUsernames: hosts.map((h) => h.username),
+  });
+
   const roomInfo: RoomInfo = {
     id: room.id,
     state: room.state,
@@ -519,6 +528,8 @@ export default async function RoomPage({
       initialBroadcastStart={room.broadcast_start}
       initialChatOpen={room.chat_open}
       initialLinksOpen={room.links_open}
+      charactersAvailable={charactersAvailable}
+      initialCharactersOn={room.characters_on}
       initialHlsUrl={room.hls_url}
       initialRecordingPausedSince={recordingPause.paused ? recordingPause.since : null}
       initialClockEvents={

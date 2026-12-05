@@ -26,6 +26,8 @@ export type Profile = {
   social_links: Partial<Record<SocialPlatform, string>> | null;
   commentator_terms_accepted_at: string | null;
   commentator_terms_version: string | null;
+  // FR-27 room characters (migration 0055): service-role only, never client-set
+  is_character: boolean;
 };
 
 export type Follow = {
@@ -133,7 +135,10 @@ export type Question = {
   score: number | string;
   answered_at: string | null;
   created_at: string;
-  author?: Pick<Profile, "username" | "role" | "avatar_url">;
+  /** is_character rides along so the host's Questions badge can leave
+   *  character questions out of its count (FR-27.3) */
+  author?: Pick<Profile, "username" | "role" | "avatar_url"> &
+    Partial<Pick<Profile, "is_character">>;
 };
 
 /** Host-pushed team-news line (migration 0054); the latest one is the card
@@ -225,6 +230,8 @@ export type Room = {
   /** early access during waiting (founder decision 2026-06-11) */
   chat_open: boolean;
   links_open: boolean;
+  /** FR-27.4 host switch for room characters (migration 0055, default on) */
+  characters_on: boolean;
   /** radio mode (FR-5.3): live HLS playlist; null until egress starts */
   hls_url: string | null;
   hls_egress_id: string | null;
