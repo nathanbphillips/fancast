@@ -175,8 +175,8 @@ export function DownloadsPanel({ roomId }: { roomId: string }) {
     setBackingUp(true);
     setBackupError(null);
     try {
-      // signed URLs live 60 minutes; a tab left open longer holds dead links,
-      // so mint a fresh set at click time instead of trusting state
+      // fresh file list at click time (a recut may have changed it); each url
+      // is /api/recordings/download, which redirects to a 5-minute signed link
       const freshRes = await fetch(`/api/recordings?room=${roomId}`);
       if (!freshRes.ok) throw new Error(String(freshRes.status));
       const fresh = (await freshRes.json()) as RecData;

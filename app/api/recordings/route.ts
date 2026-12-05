@@ -16,46 +16,14 @@ import { episodeNotes } from "@/lib/episodeNotes";
 import { ensureRecordingsPrivate } from "@/lib/egress";
 import { PAUSE_KINDS, pauseIntervals, pausedTotal } from "@/lib/markers";
 import { isAdmin } from "@/lib/roles";
-import { isRoomHost } from "@/lib/roomHosts";
-
-const REC_BUCKET = "recordings";
+import {
+  authorizeRecordingRoom as authorizeRoom,
+  recordingDownloadHref,
+  recordingLabels,
+} from "@/lib/recordingAccess";
 
 // a recut transcode can run for a few minutes
 export const maxDuration = 300;
-
-/** A recording and its files belong to the room's commentator (+admin). */
-async function authorizeRoom(
-  service: ReturnType<typeof createServiceClient>,
-  roomId: string,
-  userId: string,
-  admin: boolean,
-) {
-  const { data: room } = await service
-    .from("rooms")
-    .select(
-      "id, commentator_id, title, fixture:fixtures(home_team, away_team, kickoff_utc, home_score, away_score)",
-    )
-    .eq("id", roomId)
-    .maybeSingle<{
-      id: string;
-      commentator_id: string;
-      /** discussion rooms carry a free-text title and NO fixture */
-      title: string | null;
-      fixture: {
-        home_score: number | null;
-        away_score: number | null;
-        home_team: string;
-        away_team: string;
-        kickoff_utc: string;
-      } | null;
-    }>();
-  if (!room) return { error: "not_found" as const };
-  // FR-25.7: both accepted hosts get full recording access
-  if (!(await isRoomHost(service, userId, room.id)) && !admin) {
-    return { error: "forbidden" as const };
-  }
-  return { room };
-}
 
 /** GET /api/recordings?room={id} — status, segments, signed downloads.
  *  GET /api/recordings?probe=ffmpeg — admin-only check that ffmpeg is present
@@ -113,21 +81,7 @@ export async function GET(request: NextRequest) {
   // dereferenced it unconditionally — a 500 for any discussion host opening
   // their downloads (audit 2026-08-05). PostgREST also types the embed as an
   // array, so normalise before reading.
-  const fxRaw = room.fixture as unknown;
-  const fx = (Array.isArray(fxRaw) ? fxRaw[0] : fxRaw) as
-    | {
-        home_team: string;
-        away_team: string;
-        kickoff_utc: string;
-        home_score: number | null;
-        away_score: number | null;
-      }
-    | null
-    | undefined;
-  const fixtureLabel = fx
-    ? `${fx.home_team} vs ${fx.away_team}`
-    : (room.title ?? "Arseradio show");
-  const dateLabel = (fx?.kickoff_utc ?? new Date().toISOString()).slice(0, 10);
+  const { fx, fixtureLabel, dateLabel } = recordingLabels(room);
 
   const files: {
     label: string;
@@ -138,13 +92,11 @@ export async function GET(request: NextRequest) {
     markerId?: string;
   }[] = [];
 
-  async function signed(path: string | null, filename: string): Promise<string | null> {
-    if (!path) return null;
-    const { data } = await service.storage
-      .from(REC_BUCKET)
-      .createSignedUrl(path, 60 * 60, { download: filename });
-    return data?.signedUrl ?? null;
-  }
+  // Links go through /api/recordings/download, which signs a 5-minute storage
+  // URL at CLICK time. Signing here (1h, at page load) handed a page left open
+  // through a long show nothing but dead links (InvalidJWT, "exp" claim).
+  const link = (path: string | null, file: Parameters<typeof recordingDownloadHref>[1]) =>
+    path ? recordingDownloadHref(roomId, file) : null;
 
   // a damaged recording still hands out its files: they are real, just not the
   // whole show, and the warning travels with them
@@ -157,7 +109,7 @@ export async function GET(request: NextRequest) {
       files.push({
         label: "Full broadcast",
         filename: fullName,
-        url: await signed(rec.full_mp3_path, fullName),
+        url: link(rec.full_mp3_path, "full"),
         durationSeconds: rec.duration_seconds,
         sizeBytes: null,
       });
@@ -173,7 +125,7 @@ export async function GET(request: NextRequest) {
       files.push({
         label: s.label,
         filename: name,
-        url: await signed(s.storage_path, name),
+        url: link(s.storage_path, `${s.idx}`),
         durationSeconds: s.duration_seconds,
         sizeBytes: s.size_bytes,
       });
@@ -182,10 +134,7 @@ export async function GET(request: NextRequest) {
 
   const zipUrl =
     rec.status === "ready" || rec.status === "damaged"
-      ? await signed(
-          rec.zip_path,
-          `${brand.name} - ${fixtureLabel} - ${dateLabel}.zip`,
-        )
+      ? link(rec.zip_path, "zip")
       : null;
 
   // Self-healing (2026-09-01, the Villa show): a run killed by the platform's

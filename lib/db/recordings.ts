@@ -1,15 +1,13 @@
 import "server-only";
 import { createServiceClient } from "@/lib/db/server";
+import { recordingDownloadHref } from "@/lib/recordingAccess";
 
 /**
  * A host's recording library (founder 2026-08-05). Every room they hosted that
- * produced a recording, newest first, with ready files pre-signed for a
- * one-click download. Co-hosts see the same set (FR-25.7: both accepted hosts
- * get full recording rights).
+ * produced a recording, newest first, with ready files linked for a one-click
+ * download. Co-hosts see the same set (FR-25.7: both accepted hosts get full
+ * recording rights).
  */
-
-const REC_BUCKET = "recordings";
-const SIGNED_TTL = 60 * 60; // 1h, same as the room panel
 
 export type HostRecording = {
   roomId: string;
@@ -95,21 +93,15 @@ export async function loadHostRecordings(
     // 'damaged' DOES get links: the files are real, they just do not represent
     // the whole show, and withholding the only copy would be worse than
     // handing it over with a warning attached.
+    // The links go through /api/recordings/download, which signs a 5-minute
+    // URL at click time; signing here (1h, at page load) left a page open
+    // longer than that with dead links (InvalidJWT, "exp" claim).
     let fullUrl: string | null = null;
     let zipUrl: string | null = null;
     if (r.status === "ready" || r.status === "damaged") {
-      if (r.full_mp3_path) {
-        const { data } = await service.storage
-          .from(REC_BUCKET)
-          .createSignedUrl(r.full_mp3_path as string, SIGNED_TTL);
-        fullUrl = data?.signedUrl ?? null;
-      }
-      if (r.zip_path) {
-        const { data } = await service.storage
-          .from(REC_BUCKET)
-          .createSignedUrl(r.zip_path as string, SIGNED_TTL);
-        zipUrl = data?.signedUrl ?? null;
-      }
+      const roomId = r.room_id as string;
+      if (r.full_mp3_path) fullUrl = recordingDownloadHref(roomId, "full");
+      if (r.zip_path) zipUrl = recordingDownloadHref(roomId, "zip");
     }
 
     out.push({
