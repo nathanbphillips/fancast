@@ -336,7 +336,12 @@ async function tickRoom(
   if (readDue && !mv.holdOpen) {
     try {
       const since = new Date(lastMood ? Date.parse(lastMood.taken_at) : now - 10 * 60_000).toISOString();
-      const terms = new Set(["Arsenal", fx?.home_team, fx?.away_team].filter((t): t is string => !!t));
+      // bare "Arsenal" also finds weapons and politics, so pair it with the
+      // opponent (Bluesky search ANDs the words), plus fan-only terms
+      const opponent = [fx?.home_team, fx?.away_team]
+        .filter((t): t is string => !!t && !/^arsenal$/i.test(t))
+        .map((t) => t.replace(/\b(hotspur|fc|afc)\b/gi, "").trim())[0];
+      const terms = new Set([opponent ? `Arsenal ${opponent}` : "Arsenal football", "Gunners", "COYG"]);
       const seen = new Set<string>();
       for (const q of terms) {
         for (const p of await searchBluesky(service, q, since)) {

@@ -29,6 +29,10 @@ export type MatchView = {
   events: { minute: string; kind: string; team: string; player: string; result: string | null }[];
   stats: { label: string; home: number; away: number }[];
   lineups: { home: string[]; away: string[] };
+  formations: { home: string | null; away: string | null };
+  /** team news: players listed as out (names only, never the reason: 27.9) */
+  out: { home: string[]; away: string[] };
+  referee: string | null;
 };
 
 /** 27.8: events characters may only learn about from the room's own stats,
@@ -88,6 +92,15 @@ export function buildMatchView(input: {
       home: (stats?.lineups.home?.starters ?? []).map((p) => surname(p.name)),
       away: (stats?.lineups.away?.starters ?? []).map((p) => surname(p.name)),
     },
+    formations: {
+      home: stats?.lineups.home?.formation ?? null,
+      away: stats?.lineups.away?.formation ?? null,
+    },
+    out: {
+      home: (stats?.info?.teamNews.home ?? []).map((p) => p.name),
+      away: (stats?.info?.teamNews.away ?? []).map((p) => p.name),
+    },
+    referee: stats?.info?.referees.find((r) => /^referee$/i.test(r.role))?.name ?? null,
   };
   return { view, seenEvents: seen, holdOpen, releaseAt };
 }
@@ -189,7 +202,9 @@ Hard rules. Break any and the message is thrown away:
 - Never use an em dash.
 - Goals, cards, penalties, VAR decisions and the score come ONLY from the match data given. If Bluesky posts mention one that is not in the match data, ignore it completely.
 
-Also return mood_topics: the three or four things the given Bluesky posts are arguing about, each with the rough split of opinion in words (for example "most want him dropped, a few defend him"). No numbers, no names of posters. Return an empty list if no posts are given.
+What to talk about follows the room stage: before kick-off it is the line-ups, the formations, who is missing, the opponent, the referee and nerves or predictions; during the match it is what is happening now; after the final whistle it is the result and who played well or badly.
+
+Also return mood_topics: the three or four things the given Bluesky posts are arguing about about this match or these two clubs (ignore posts about anything else: other clubs, politics, weapons; return fewer topics, or none, rather than off-topic ones), each with the rough split of opinion in words (for example "most want him dropped, a few defend him"). No numbers, no names of posters. Return an empty list if no posts are given.
 
 Each character speaks at most once. You may leave characters out. Return at most the number of messages allowed.`;
 
@@ -212,8 +227,17 @@ export function buildUserPrompt(input: BrainInput): string {
     parts.push("Stats:\n" + m.stats.map((s) => `- ${s.label}: ${m.home} ${s.home}, ${m.away} ${s.away}`).join("\n"));
   }
   if (m.lineups.home.length || m.lineups.away.length) {
-    parts.push(`Line-ups: ${m.home}: ${m.lineups.home.join(", ") || "not known"}. ${m.away}: ${m.lineups.away.join(", ") || "not known"}.`);
+    const f = (x: string | null) => (x ? ` (${x})` : "");
+    parts.push(
+      `Starting line-ups: ${m.home}${f(m.formations.home)}: ${m.lineups.home.join(", ") || "not known"}. ${m.away}${f(m.formations.away)}: ${m.lineups.away.join(", ") || "not known"}.`,
+    );
   }
+  if (m.out.home.length || m.out.away.length) {
+    parts.push(
+      `Team news, players missing this match: ${m.home}: ${m.out.home.join(", ") || "none"}. ${m.away}: ${m.out.away.join(", ") || "none"}. You may say a player is out or missing, never why (no injury words) and never guess when they are back.`,
+    );
+  }
+  if (m.referee) parts.push(`Referee: ${m.referee}.`);
 
   if (input.posts.length > 0) {
     parts.push(
