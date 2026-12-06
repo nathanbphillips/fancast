@@ -208,10 +208,33 @@ Also return mood_topics: the three or four things the given Bluesky posts are ar
 
 Each character speaks at most once. You may leave characters out. Return at most the number of messages allowed.`;
 
+/** the room stage in words the model cannot misread */
+export function stageLine(roomState: string): string {
+  switch (roomState) {
+    case "scheduled":
+    case "waiting":
+    case "pregame":
+      return "The match has NOT kicked off yet. Nothing has happened on the pitch: no shots, no chances, no goals. Talk about what is coming.";
+    case "live_1h":
+      return "The first half is being played right now.";
+    case "halftime":
+      return "It is half-time.";
+    case "live_2h":
+      return "The second half is being played right now.";
+    case "extra_time":
+      return "Extra time is being played right now.";
+    case "postgame":
+    case "wrapped":
+      return "The match is over. Talk about the result and how it went.";
+    default:
+      return `Room stage: ${roomState}.`;
+  }
+}
+
 export function buildUserPrompt(input: BrainInput): string {
   const m = input.match;
   const parts: string[] = [];
-  parts.push(`MATCH: ${m.home} v ${m.away}. Room stage: ${m.roomState}.`);
+  parts.push(`MATCH: ${m.home} v ${m.away}. ${stageLine(m.roomState)}`);
   parts.push(m.score ? `Score: ${m.home} ${m.score.home}, ${m.away} ${m.score.away}.` : "Score: not available right now. Do not mention the score.");
   if (m.events.length > 0) {
     parts.push(
