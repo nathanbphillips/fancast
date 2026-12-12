@@ -18,4 +18,4 @@ Constraints for this phase: no auth, no database, no realtime, no audio. Static 
 
 Definition of done (from docs/PHASES.md): deployed site renders both themes correctly and is responsive at 360px, 768px, and 1280px. When all Phase 1 boxes pass, check them off in docs/PHASES.md, update the "Current phase" line, commit, and stop for my review before Phase 2.
 
-If anything in the docs is ambiguous, make the smallest reasonable choice and record it in the CLAUDE.md decision log with status "Assumed".
+If anything in the docs is ambiguous, make the smallest reasonable choice and record it in docs/DECISIONS.md with status "Assumed".

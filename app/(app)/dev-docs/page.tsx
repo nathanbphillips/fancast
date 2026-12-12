@@ -337,7 +337,7 @@ export default function DevDocsPage() {
                 [<C key="d">components/</C>, "UI. components/room/ (RealtimeRoom orchestrator, CommentatorBar, ClockControls, ShareButton, audio/, widgets), components/stats/ (StatsPanel + bars/timeline/lineups/pitch/info/history/editor), components/marketing/ (OnAirCard, HostLanding, NotifyForm, Faq), components/matches/ (MatchesSchedule, RoomRow), components/host/ (dashboard, cohost invites, RoomCreatePicker), components/friends/, components/admin/, plus shared (AppHeader, MatchHeader, Avatar, ProfilePopover, ClockState, Toast, Legal, SiteFooter…)."],
                 [<C key="e">db/migrations/</C>, "Forward-only SQL migrations 0001–0044 (npm run migrate; tracked in public.schema_migrations). DB is kept AHEAD of code (back-compatible)."],
                 [<C key="f">scripts/</C>, "tsx scripts: preflight (the match-day checker), migrate, grant-role, metrics, and ~25 phase smoke / unit-ish tests (see package.json). No Jest/Vitest - tests are standalone tsx scripts."],
-                [<C key="g">docs/</C>, "The spec: ARCHITECTURE, PRD, DESIGN, PHASES (living status), METRICS, RUNBOOK, LEGAL_PAGES, AUDIT*. CLAUDE.md (repo root) is the agent/dev brief + decision log (the most current record of founder rulings)."],
+                [<C key="g">docs/</C>, "The spec: ARCHITECTURE, PRD, DESIGN, PHASES (living status), METRICS, RUNBOOK, LEGAL_PAGES, AUDIT*, and DECISIONS, the decision log (the most current record of founder rulings). CLAUDE.md (repo root) is the short agent/dev brief."],
               ]}
             />
           </Section>
@@ -950,7 +950,7 @@ export default function DevDocsPage() {
               </li>
               <li>
                 Process: one phase at a time (<C>docs/PHASES.md</C>); commit per working slice; the decision
-                log in <C>CLAUDE.md</C> records assumed/founder-confirmed choices.
+                log in <C>docs/DECISIONS.md</C> records assumed/founder-confirmed choices.
               </li>
             </UL>
           </Section>
@@ -1002,7 +1002,7 @@ export default function DevDocsPage() {
 
           <Section id="dig" title="Where to dig in">
             <UL>
-              <li><C>CLAUDE.md</C> (repo root) - the brief + decision log + golden rules. Start here.</li>
+              <li><C>CLAUDE.md</C> (repo root) - the brief + golden rules. Start here. The decision log is <C>docs/DECISIONS.md</C>.</li>
               <li><C>docs/PHASES.md</C> - living build status + deviation log (most accurate).</li>
               <li><C>docs/ARCHITECTURE.md</C> - the spec (note: drifts ahead of code in a few places).</li>
               <li><C>docs/PRD.md</C> - product requirements + acceptance criteria.</li>
