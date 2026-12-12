@@ -31,8 +31,8 @@ export function MatchHeader({
 }: {
   home: string;
   away: string;
-  homeScore: number;
-  awayScore: number;
+  homeScore: number | null;
+  awayScore: number | null;
   state: RoomState;
   clock?: string;
   listeners?: number;
@@ -110,7 +110,7 @@ export function MatchHeader({
               </span>
               <span className="text-lg font-bold tabular-nums">{homeScore}</span>
               <span aria-hidden="true" className="text-secondary">
-                –
+                {homeScore === null ? "v" : "–"}
               </span>
               <span className="text-lg font-bold tabular-nums">{awayScore}</span>
               <span className="display text-lg tracking-[0.04em]">

@@ -67,8 +67,9 @@ export function RoomMasthead({
 type ScoreboardProps = {
   home: string;
   away: string;
-  homeScore: number;
-  awayScore: number;
+  /** null = held back by the listener's sync delay */
+  homeScore: number | null;
+  awayScore: number | null;
   discussion?: boolean;
   title?: string;
   /** the running match clock, derived locally from the host's clock events
@@ -105,7 +106,7 @@ export function Scoreboard({
             {home}
           </h2>
           <div className="display shrink-0 text-[clamp(30px,3.8vw,48px)] leading-none tabular-nums">
-            {homeScore} - {awayScore}
+            {homeScore === null || awayScore === null ? "v" : `${homeScore} - ${awayScore}`}
           </div>
           <h2 className="display min-w-0 truncate text-[clamp(24px,3vw,38px)] leading-none">
             {away}

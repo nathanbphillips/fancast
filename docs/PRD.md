@@ -65,6 +65,7 @@ Web Audio ring buffer holding up to 90s of incoming WebRTC audio; playback reads
 - 6.3 ±0.5s steppers on the audio bar; numeric offset display (e.g., `+42.5s`).
 - 6.4 If requested offset exceeds buffered depth, apply max available and auto-complete as buffer fills (brief toast).
 - 6.5 Sync controls hidden in radio mode.
+- 6.6 Match data follows the same offset *(2026-12-12)*: score, goal lines, stats, clock and stage are shown as they stood that many seconds ago, so a delayed listener never sees a goal before they hear it. Hosts, radio mode, callers on air and ended shows are in real time. After a reload with a saved offset the score reads "v" until the offset has passed once.
 
 **AC:** Listener on a feed 45s behind the commentator reaches alignment within 1s accuracy in a single calibration pass (tested against a deliberately delayed feed).
 

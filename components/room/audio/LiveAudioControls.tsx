@@ -204,6 +204,31 @@ function abbr3(s: string): string {
   return s.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase();
 }
 
+/** "2–1", or just "v" while the score is held back by a sync delay. */
+function ScorePair({
+  home,
+  away,
+  spaced = false,
+}: {
+  home: number | null;
+  away: number | null;
+  spaced?: boolean;
+}) {
+  const gap = spaced ? " " : "";
+  if (home === null || away === null) {
+    return <span className="font-normal text-secondary">v</span>;
+  }
+  return (
+    <>
+      {home}
+      {gap}
+      <span className="font-normal text-secondary">–</span>
+      {gap}
+      {away}
+    </>
+  );
+}
+
 /** Little animated EQ bars shown while live audio is playing (decorative). */
 function EqTicks({ h = 14 }: { h?: number }) {
   return (
@@ -252,7 +277,6 @@ export function ListenerBar({
   homeScore,
   awayScore,
   clock,
-  syncedClock,
   speakers = [],
   discussion = false,
   ended = false,
@@ -296,10 +320,9 @@ export function ListenerBar({
   onVolumeChange: (v: number) => void;
   homeScore: number | null;
   awayScore: number | null;
+  /** the host's clock minus THIS listener's sync delay: the match time they're
+   *  hearing; matches their telly once synced (founder 2026-07-02) */
   clock?: string;
-  /** the commentator's clock minus THIS listener's sync delay — the game time
-   *  they're hearing; matches their telly once synced (founder 2026-07-02) */
-  syncedClock?: string;
   /** discussion (non-match) room: hide the scoreboard + sync-to-TV bits */
   discussion?: boolean;
   /** the host ended the broadcast (room wrapped): the bar says so and points
@@ -366,9 +389,7 @@ export function ListenerBar({
           <div className="flex items-center justify-center gap-2.5 border-b border-line bg-canvas px-3 py-1.5 lg:hidden">
             <span className="display text-[14px] tracking-[0.03em]">{abbr3(home)}</span>
             <span className="text-[14px] font-bold tabular-nums">
-              {homeScore ?? 0}
-              <span className="font-normal text-secondary">–</span>
-              {awayScore ?? 0}
+              <ScorePair home={homeScore} away={awayScore} />
             </span>
             <span className="display text-[14px] tracking-[0.03em]">{abbr3(away)}</span>
             {clock && (
@@ -604,8 +625,7 @@ export function ListenerBar({
               <div className="flex items-center justify-center gap-2.5 border-r border-line">
                 <span className="display text-[17px] tracking-[0.03em]">{abbr3(home)}</span>
                 <span className="text-[28px] leading-none font-bold whitespace-nowrap tabular-nums">
-                  {homeScore ?? 0} <span className="font-normal text-secondary">–</span>{" "}
-                  {awayScore ?? 0}
+                  <ScorePair home={homeScore} away={awayScore} spaced />
                 </span>
                 <span className="display text-[17px] tracking-[0.03em]">{abbr3(away)}</span>
               </div>
@@ -614,15 +634,15 @@ export function ListenerBar({
                     a wrapped room (components/ClockState.tsx) */}
                 <span
                   className={`text-[28px] leading-none font-bold tabular-nums ${
-                    syncedClock || ended ? "" : "text-secondary"
+                    clock || ended ? "" : "text-secondary"
                   }`}
                 >
-                  {ended ? "FT" : (syncedClock ?? "--:--")}
+                  {ended ? "FT" : (clock ?? "--:--")}
                 </span>
                 <span className="mt-1 font-mono text-[9px] tracking-[0.08em] text-secondary uppercase">
                   {ended
                     ? "Full time"
-                    : syncedClock
+                    : clock
                     ? syncRequested > 0
                       ? `In step · −${
                           Number.isInteger(syncRequested)
@@ -741,9 +761,7 @@ export function ListenerBar({
                     {abbr3(home)}
                   </span>
                   <span className="text-[15px] font-bold tabular-nums">
-                    {homeScore ?? 0}
-                    <span className="font-normal text-secondary">–</span>
-                    {awayScore ?? 0}
+                    <ScorePair home={homeScore} away={awayScore} />
                   </span>
                   <span className="display text-[15px] tracking-[0.03em]">
                     {abbr3(away)}

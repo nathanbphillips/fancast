@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useFixtureStats } from "@/lib/hooks/useFixtureStats";
 import { useMatchHistory } from "@/lib/hooks/useMatchHistory";
 import { useFotmobLinks } from "@/lib/hooks/useFotmobLinks";
+import { useDelayed } from "@/lib/hooks/useDelayed";
+import { clockEventsUntil, matchDataDelay, stateAfterEvents } from "@/lib/syncDelay";
 import { applyStatOverrides, type StatOverrides } from "@/lib/statOverrides";
 import type { StatTab } from "@/lib/stats";
 import * as Ably from "ably";
@@ -283,9 +285,13 @@ export function RealtimeRoom(props: Props) {
   const [clockEvents, setClockEvents] = useState<ClockEventInput[]>(
     props.initialClockEvents,
   );
+  // the match clock as this viewer hears it: the host's clock, minus a
+  // listener's sync delay
   const [clockText, setClockText] = useState<string | undefined>(undefined);
-  // clock shifted by the listener's sync delay (what they're hearing)
-  const [syncedClockText, setSyncedClockText] = useState<string | undefined>(undefined);
+  // the clock events that have happened on this viewer's side of that delay
+  const [heardClockEvents, setHeardClockEvents] = useState<ClockEventInput[]>(
+    props.initialClockEvents,
+  );
   const [syncSheetOpen, setSyncSheetOpen] = useState(false);
 
   // bumped when THIS viewer's talk request is resolved, so their button clears
@@ -363,24 +369,39 @@ export function RealtimeRoom(props: Props) {
     }
   }, [audio.micStatus, isRoomCommentator, room.id]);
 
-  // tick locally; derivation resyncs whenever an event arrives (FR-7.3).
-  // syncedClockText = the commentator's clock MINUS this listener's sync delay:
-  // the game time the listener is actually HEARING — it should match their
-  // telly once they've synced (founder 2026-07-02).
+  // Everything that could give a goal away (score, goal lines, stats, clock)
+  // runs this many seconds behind live, so a listener on a delayed feed never
+  // sees it before they hear it (founder 2026-12-12). Hosts: always 0.
+  const dataDelay = matchDataDelay({
+    isHost: isRoomCommentator,
+    ended: roomState === "wrapped",
+    radioActive: audio.radioActive,
+    onAir: audio.micStatus === "live",
+    syncSupported: audio.syncSupported,
+    syncRequested: audio.syncRequested,
+  });
+
+  // tick locally; derivation resyncs whenever an event arrives (FR-7.3). The
+  // clock is the match time the viewer is actually HEARING: it should match
+  // their telly once they've synced (founder 2026-07-02). The sync sheet is the
+  // one place that still needs the host's own clock (raw clockEvents).
   useEffect(() => {
     const tick = () => {
-      const d = deriveClock(clockEvents, Date.now());
+      const at = Date.now() - dataDelay * 1000;
+      const heard = dataDelay > 0 ? clockEventsUntil(clockEvents, at) : clockEvents;
+      const d = deriveClock(heard, at);
       setClockText(d.running ? formatClock(d.elapsedSeconds) : undefined);
-      setSyncedClockText(
-        d.running
-          ? formatClock(Math.max(0, d.elapsedSeconds - audio.syncRequested))
-          : undefined,
+      setHeardClockEvents((prev) =>
+        prev.length === heard.length && prev.every((e, i) => e === heard[i]) ? prev : heard,
       );
     };
     tick();
     const id = setInterval(tick, 500);
     return () => clearInterval(id);
-  }, [clockEvents, audio.syncRequested]);
+  }, [clockEvents, dataDelay]);
+  // the stage named beside that clock (Half-time...). Everything the stage
+  // unlocks still follows roomState, in real time.
+  const heardState = dataDelay > 0 ? stateAfterEvents(roomState, heardClockEvents) : roomState;
 
   // lock-screen metadata + controls (FR-5.1)
   useEffect(() => {
@@ -1138,10 +1159,12 @@ export function RealtimeRoom(props: Props) {
   ]);
 
   // Phase 7: poll live match detail (faster cadence while live); push a tab
-  const { stats: matchStats, error: statsError } = useFixtureStats({
+  const { stats: latestStats, error: statsError } = useFixtureStats({
     fixtureId: room.fixtureId,
     live: isLive,
   });
+  // everything below shows THIS one, never latestStats
+  const matchStats = useDelayed(latestStats, dataDelay);
   // updates have stalled if a poll is failing while the match is live (clears on
   // the next good poll); distinct from the route's own last-good `stale` flag
   const statsOutage = isLive && statsError !== null;
@@ -1178,8 +1201,11 @@ export function RealtimeRoom(props: Props) {
   // live scoreline from the stats poll, falling back to the page-load value so a
   // goal during the session updates the header. The CLOCK stays event-sourced
   // (golden rule 6) — only the score tracks the provider here.
-  const liveHome = matchStats?.score.home ?? room.homeScore;
-  const liveAway = matchStats?.score.away ?? room.awayScore;
+  // null = held back: a saved sync delay has not passed since this page loaded,
+  // so we can't yet say what the score was back then.
+  const scoreHeld = matchStats === null && dataDelay > 0;
+  const liveHome = scoreHeld ? null : (matchStats?.score.home ?? room.homeScore);
+  const liveAway = scoreHeld ? null : (matchStats?.score.away ?? room.awayScore);
 
   // rateable players (FR-12.3): starters + subs from the (corrected) lineup
   const ratingPlayers = useMemo<RatingPlayer[]>(() => {
@@ -1492,7 +1518,7 @@ export function RealtimeRoom(props: Props) {
       }
       return `${homeName} 0, ${awayName} 0`;
     };
-    for (const ce of clockEvents) {
+    for (const ce of heardClockEvents) {
       if (ce.action === "start1h")
         out.push({
           id: "ck:start1h",
@@ -1522,7 +1548,7 @@ export function RealtimeRoom(props: Props) {
         });
     }
     return out;
-  }, [displayStats, clockEvents, isDiscussion, room.home, room.away, wallTimeForMinute]);
+  }, [displayStats, heardClockEvents, isDiscussion, room.home, room.away, wallTimeForMinute]);
 
   // Rail display names: room names first (the zeros contract's placeholders
   // are the literal strings "Home"/"Away"), then the standings participant,
@@ -1817,7 +1843,6 @@ export function RealtimeRoom(props: Props) {
       homeScore={liveHome}
       awayScore={liveAway}
       clock={clockText}
-      syncedClock={syncedClockText}
       speakers={audio.speakers}
     />
   );
@@ -2169,13 +2194,13 @@ export function RealtimeRoom(props: Props) {
           title={room.title}
           clock={clockText}
           stateLabel={
-            roomState === "waiting"
+            heardState === "waiting"
               ? "Doors are open"
-              : roomState === "pregame"
+              : heardState === "pregame"
                 ? "Kick-off soon"
-                : roomState === "halftime"
+                : heardState === "halftime"
                   ? "Half-time"
-                  : roomState === "postgame" || roomState === "wrapped"
+                  : heardState === "postgame" || heardState === "wrapped"
                     ? "Full-time"
                     : undefined
           }
@@ -2188,7 +2213,7 @@ export function RealtimeRoom(props: Props) {
         away={room.away}
         homeScore={liveHome}
         awayScore={liveAway}
-        state={roomState}
+        state={heardState}
         clock={clockText}
         listeners={
           // host-only (founder 2026-09-12): the live audience size is the
