@@ -29,7 +29,8 @@ export default function PrivacyPage() {
         Supabase (database, auth, storage), LiveKit (audio), Ably (realtime),
         Vercel (hosting), Stripe (payments), Resend (email), Sportmonks (match
         data; receives no personal data). Data may be processed in the US under
-        standard contractual clauses.
+        standard contractual clauses. Room chat may be processed by our service
+        providers to keep rooms running.
       </p>
 
       <H2>Retention</H2>
