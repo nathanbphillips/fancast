@@ -56,31 +56,13 @@ export async function characterUserIds(
   return new Set((data ?? []).map((r) => r.user_id as string));
 }
 
-/** Accepted host usernames for a set of rooms, keyed by room id. */
-async function hostUsernamesByRoom(
-  service: SupabaseClient,
-  roomIds: string[],
-): Promise<Map<string, string[]>> {
-  const out = new Map<string, string[]>();
-  if (roomIds.length === 0) return out;
-  const { data } = await service
-    .from("room_hosts")
-    .select("room_id, host:profiles!room_hosts_user_id_fkey(username)")
-    .in("room_id", roomIds)
-    .eq("status", "accepted");
-  for (const r of data ?? []) {
-    const username = (r.host as unknown as { username: string } | null)?.username;
-    if (!username) continue;
-    const list = out.get(r.room_id as string) ?? [];
-    list.push(username);
-    out.set(r.room_id as string, list);
-  }
-  return out;
-}
-
-/** One room with everything the eligibility check needs except its hosts. The
- *  full-time event rides along: it is when the room entered postgame. */
-const ROOM_FACTS = "id, kind, slug, state, chat_open, characters_on, clock_events(server_ts)";
+/** One room with everything the eligibility check needs, in one query: its
+ *  accepted hosts, and its full-time clock event (when it entered postgame).
+ *  The tick re-reads this before every message, so it has to stay cheap. */
+const ROOM_FACTS = `
+  id, kind, slug, state, chat_open, characters_on,
+  clock_events(server_ts),
+  room_hosts(host:profiles!room_hosts_user_id_fkey(username))`;
 const FULL_TIME_ACTIONS = ["stop2h", "stop_et"];
 
 type RoomFactsRow = {
@@ -91,12 +73,10 @@ type RoomFactsRow = {
   chat_open: boolean;
   characters_on: boolean;
   clock_events: { server_ts: string }[];
+  room_hosts: { host: { username: string } | null }[];
 };
 
-function toFacts(
-  room: RoomFactsRow,
-  hostUsernames: string[],
-): CharacterRoomFacts & { id: string } {
+function toFacts(room: RoomFactsRow): CharacterRoomFacts & { id: string } {
   const fullTime = room.clock_events[0]?.server_ts;
   return {
     id: room.id,
@@ -106,7 +86,7 @@ function toFacts(
     chatOpen: room.chat_open,
     charactersOn: room.characters_on,
     postgameAt: fullTime ? Date.parse(fullTime) : null,
-    hostUsernames,
+    hostUsernames: room.room_hosts.flatMap((h) => (h.host ? [h.host.username] : [])),
   };
 }
 
@@ -119,13 +99,12 @@ export async function loadCharacterRoomFacts(
     .from("rooms")
     .select(ROOM_FACTS)
     .eq("id", roomId)
+    .eq("room_hosts.status", "accepted")
     .in("clock_events.action", FULL_TIME_ACTIONS)
     .order("server_ts", { referencedTable: "clock_events", ascending: false })
     .limit(1, { referencedTable: "clock_events" })
     .maybeSingle<RoomFactsRow>();
-  if (!room) return null;
-  const hosts = await hostUsernamesByRoom(service, [room.id]);
-  return toFacts(room, hosts.get(room.id) ?? []);
+  return room ? toFacts(room) : null;
 }
 
 /**
@@ -144,16 +123,11 @@ export async function loadEligibleCharacterRooms(
     .eq("kind", "match")
     .eq("characters_on", true)
     .in("state", [...CHARACTER_STATES])
+    .eq("room_hosts.status", "accepted")
     .in("clock_events.action", FULL_TIME_ACTIONS)
     .order("server_ts", { referencedTable: "clock_events", ascending: false })
     .limit(1, { referencedTable: "clock_events" })
     .returns<RoomFactsRow[]>();
   if (!rooms || rooms.length === 0) return [];
-  const hosts = await hostUsernamesByRoom(
-    service,
-    rooms.map((r) => r.id),
-  );
-  return rooms
-    .map((r) => toFacts(r, hosts.get(r.id) ?? []))
-    .filter((r) => characterRoomEligibility(r, globalEnabled).ok);
+  return rooms.map(toFacts).filter((r) => characterRoomEligibility(r, globalEnabled).ok);
 }

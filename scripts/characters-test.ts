@@ -473,6 +473,12 @@ function fakeRoom(initial: RoomState = "live_2h") {
     endAfter: null as null | { what: "search" | "model" | "message"; n: number },
     /** end the broadcast as soon as this table is read */
     endOnRead: null as string | null,
+    /** how many times each table was read */
+    reads: {} as Record<string, number>,
+    /** histories the model was given, by character */
+    histories: {} as Record<string, string[]>,
+    /** switch this character off once its first colleague has posted */
+    switchOff: null as string | null,
   };
   const ids = ["c0", "c1", "c2", "c3"];
   const names = ["NorthBankNoise", "MarbleHalls", "BenchBoss", "PressHigh"];
@@ -498,14 +504,22 @@ function fakeRoom(initial: RoomState = "live_2h") {
         },
       ];
     }
-    if (table === "room_hosts") return [{ room_id: "room1", host: { username: "nathan" } }];
+    if (table === "profiles") {
+      // newest first, the way the query orders them
+      return (filters.user_id as string[]).map((id) => ({
+        user_id: id,
+        messages: [{ body: `${id} newer` }, { body: `${id} older` }],
+      }));
+    }
     if (table === "characters") {
       const one = filters.user_id;
       return ids
         .filter((id) => (Array.isArray(one) ? one.includes(id) : one === id))
         .map((id) => ({
           user_id: id,
-          active: true,
+          active: !(
+            world.switchOff === id && world.writes.some((w) => w.table === "chat_messages")
+          ),
           last_posted_at: null,
           profile: { username: names[ids.indexOf(id)] },
         }));
@@ -528,6 +542,7 @@ function fakeRoom(initial: RoomState = "live_2h") {
           return { data: single ? { id: `w${world.writes.length}`, ...inserted } : null, error: null };
         }
         if (updated) return { data: [{ room_id: "room1" }], error: null };
+        world.reads[table] = (world.reads[table] ?? 0) + 1;
         if (world.endOnRead === table) world.state = "wrapped";
         const rows = rowsFor(table, filters);
         return { data: single ? (rows[0] ?? null) : rows, error: null };
@@ -554,8 +569,9 @@ function fakeRoom(initial: RoomState = "live_2h") {
       reached("search", world.searches);
       return [{ text: "Arsenal fans want fresh legs up front now", indexedAt: "" }];
     },
-    model: async () => {
+    model: async (input) => {
       world.modelCalls++;
+      for (const s of input.speakers) world.histories[s.userId] = s.history;
       reached("model", world.modelCalls);
       return {
         output: {
@@ -635,6 +651,27 @@ testAsync("ended between two messages: the second is never sent", async () => {
   assert.equal(f.stored("questions"), 0);
   assert.equal(r.sent, 1);
   assert.equal(r.skipped, "stopped");
+});
+
+testAsync("speaker histories come from one query, oldest first, each its own", async () => {
+  const f = fakeRoom();
+  await f.tick();
+  assert.equal(f.world.reads.profiles, 1);
+  assert.deepEqual(f.world.histories, {
+    c0: ["c0 older", "c0 newer"],
+    c1: ["c1 older", "c1 newer"],
+    c2: ["c2 older", "c2 newer"],
+    c3: ["c3 older", "c3 newer"],
+  });
+});
+testAsync("a character switched off between two messages does not post", async () => {
+  const f = fakeRoom();
+  f.world.switchOff = "c1";
+  const r = await f.tick();
+  assert.equal(f.stored("chat_messages"), 1);
+  assert.equal(r.sent, 1);
+  // the room itself stayed on, so this is a skip, not a stop
+  assert.equal(r.skipped, undefined);
 });
 
 async function main() {

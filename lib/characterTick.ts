@@ -116,6 +116,24 @@ async function previewLineup(service: SupabaseClient, roomId: string): Promise<s
   return (next ?? []).map((r) => r.user_id as string);
 }
 
+/** 27.14: each speaker's own newest messages, this match and earlier ones,
+ *  oldest first. One query: the limit applies per profile, not to the total. */
+export async function loadHistories(
+  service: SupabaseClient,
+  userIds: string[],
+): Promise<Map<string, string[]>> {
+  const { data } = await service
+    .from("profiles")
+    .select("user_id, messages:chat_messages!chat_messages_user_id_fkey(body, created_at)")
+    .in("user_id", userIds)
+    .is("messages.deleted_at", null)
+    .is("messages.hidden_by", null)
+    .order("created_at", { referencedTable: "messages", ascending: false })
+    .limit(HISTORY_PER_CHARACTER, { referencedTable: "messages" })
+    .returns<{ user_id: string; messages: { body: string }[] }[]>();
+  return new Map((data ?? []).map((p) => [p.user_id, p.messages.map((m) => m.body).reverse()]));
+}
+
 type ChatRow = {
   id: string;
   user_id: string;
@@ -291,28 +309,14 @@ async function tickRoom(
       replyRefs.push(refOf.get(parent.id)!);
     }
     if (s.mode === "listener_reply_only" && replyRefs.length === 0) continue;
-
-    // 27.14: its own recent messages, this match and earlier ones
-    const { data: hist } = await service
-      .from("chat_messages")
-      .select("body, created_at")
-      .eq("user_id", s.userId)
-      .is("deleted_at", null)
-      .is("hidden_by", null)
-      .order("created_at", { ascending: false })
-      .limit(HISTORY_PER_CHARACTER);
-    speakers.push({
-      userId: s.userId,
-      username,
-      mode: s.mode,
-      replyRefs,
-      history: (hist ?? []).map((h) => h.body as string).reverse(),
-    });
+    speakers.push({ userId: s.userId, username, mode: s.mode, replyRefs, history: [] });
   }
   if (speakers.length === 0) {
     report.skipped = "nothing_to_reply_to";
     return;
   }
+  const histories = await loadHistories(service, speakers.map((s) => s.userId));
+  for (const s of speakers) s.history = histories.get(s.userId) ?? [];
 
   // ---- match data and the spoiler hold (27.8)
   const { data: fixture } = await service
@@ -481,16 +485,19 @@ async function tickRoom(
   for (let i = 0; i < toSend.length; i++) {
     await deps.sleep(times[i] - Date.now());
     const d = toSend[i];
-    const facts = await loadCharacterRoomFacts(service, room.id);
+    // both checks are read fresh for every message, at the same time
+    const [facts, { data: ch }] = await Promise.all([
+      loadCharacterRoomFacts(service, room.id),
+      service
+        .from("characters")
+        .select("active")
+        .eq("user_id", d.userId)
+        .maybeSingle<{ active: boolean }>(),
+    ]);
     if (!facts || !characterRoomEligibility(facts, charactersGloballyEnabled()).ok) {
       report.skipped = "stopped";
       break;
     }
-    const { data: ch } = await service
-      .from("characters")
-      .select("active")
-      .eq("user_id", d.userId)
-      .maybeSingle<{ active: boolean }>();
     if (!ch?.active) continue;
 
     let messageId: string | null = null;
