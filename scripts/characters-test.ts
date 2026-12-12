@@ -1,9 +1,12 @@
 /** Unit tests for the room characters' pure logic (FR-27): eligibility,
  *  pacing, replies, spoiler hold, rules check. Run: npm run test:characters */
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { CHARACTER_CONFIG } from "@/lib/characterConfig";
 import { DEMO_ROOM_SLUGS } from "@/lib/config";
 import {
+  CHARACTER_STATES,
   characterRoomEligibility,
   isCharacterRoomType,
   type CharacterRoomFacts,
@@ -27,6 +30,9 @@ import { checkCharacterMessage, collectAllowedNumbers } from "@/lib/characterRul
 import { buildMatchView, buildUserPrompt, validateDrafts } from "@/lib/characterBrain";
 import { cleanPostText } from "@/lib/bluesky";
 import { characterDirective } from "@/lib/characterCast";
+import { loadEligibleCharacterRooms } from "@/lib/characters";
+import { runCharacterTick, type TickDeps } from "@/lib/characterTick";
+import type { RoomState } from "@/lib/db/types";
 import type { FixtureStats } from "@/lib/stats";
 
 let failures = 0;
@@ -40,6 +46,10 @@ function test(name: string, fn: () => void) {
   }
 }
 
+/** async tests queue here and run in order at the bottom of the file */
+const asyncTests: { name: string; fn: () => Promise<void> }[] = [];
+const testAsync = (name: string, fn: () => Promise<void>) => void asyncTests.push({ name, fn });
+
 const cfg = CHARACTER_CONFIG;
 const T0 = Date.parse("2026-12-06T16:30:00Z");
 const S = 1000;
@@ -51,11 +61,12 @@ const room = (over: Partial<CharacterRoomFacts> = {}): CharacterRoomFacts => ({
   state: "live_1h",
   chatOpen: false,
   charactersOn: true,
+  postgameAt: null,
   hostUsernames: ["nathan"],
   ...over,
 });
-const elig = (r: CharacterRoomFacts, on = true) => {
-  const res = characterRoomEligibility(r, on);
+const elig = (r: CharacterRoomFacts, on = true, now = T0) => {
+  const res = characterRoomEligibility(r, on, now);
   return res.ok ? "ok" : res.reason;
 };
 
@@ -79,8 +90,31 @@ test("waiting room only once the host opens chat (FR-3.2)", () => {
 });
 test("every state pregame..postgame is eligible", () => {
   for (const s of ["pregame", "live_1h", "halftime", "live_2h", "extra_time", "postgame"] as const) {
-    assert.equal(elig(room({ state: s })), "ok", s);
+    assert.equal(elig(room({ state: s, postgameAt: s === "postgame" ? T0 : null })), "ok", s);
   }
+});
+test("forgotten End Broadcast: postgame stops after 30 minutes", () => {
+  assert.equal(cfg.postgameMaxMin, 30);
+  const min = 60 * S;
+  assert.equal(elig(room({ state: "postgame", postgameAt: T0 - 29 * min })), "ok");
+  assert.equal(elig(room({ state: "postgame", postgameAt: T0 - 30 * min })), "postgame_over");
+  assert.equal(elig(room({ state: "postgame", postgameAt: T0 - 10 * 60 * min })), "postgame_over");
+  // full time never recorded: over, not open-ended
+  assert.equal(elig(room({ state: "postgame", postgameAt: null })), "postgame_over");
+  // the clock only counts in postgame (legacy extra time runs after a stop2h)
+  assert.equal(elig(room({ state: "extra_time", postgameAt: T0 - 45 * min })), "ok");
+});
+test("the cron gate carries the same states and the same 30 minutes", () => {
+  const dir = "db/migrations";
+  const sql = readdirSync(dir)
+    .sort()
+    .map((f) => readFileSync(`${dir}/${f}`, "utf8"))
+    .filter((s) => /create or replace function public\.character_tick_due/.test(s))
+    .pop()!;
+  const body = sql.slice(sql.indexOf("as $$"), sql.indexOf("$$;"));
+  for (const s of CHARACTER_STATES) assert.ok(body.includes(`'${s}'`), s);
+  for (const s of ["scheduled", "wrapped", "canceled"]) assert.ok(!body.includes(`'${s}'`), s);
+  assert.equal(Number(body.match(/interval '(\d+) minutes'/)?.[1]), cfg.postgameMaxMin);
 });
 test("desk switch shows only in rooms characters can ever run in", () => {
   assert.equal(isCharacterRoomType(room()), true);
@@ -423,5 +457,198 @@ test("prompt carries the shared directive and each speaker's own history", () =>
   assert.ok(!prompt.includes(String.fromCharCode(0x2014)));
 });
 
-console.log(failures === 0 ? "\nall passed" : `\n${failures} failed`);
-process.exit(failures === 0 ? 0 : 1);
+// ------------------------------------------------------------ End Broadcast (27.4)
+// A whole tick against a fake database, where the test decides the moment the
+// host ends the broadcast. `writes` is every row the tick tried to store.
+
+type Write = { table: string; row: Record<string, unknown> };
+
+function fakeRoom(initial: RoomState = "live_2h") {
+  const world = {
+    state: initial,
+    writes: [] as Write[],
+    searches: 0,
+    modelCalls: 0,
+    /** end the broadcast when the n-th of this kind of thing has happened */
+    endAfter: null as null | { what: "search" | "model" | "message"; n: number },
+    /** end the broadcast as soon as this table is read */
+    endOnRead: null as string | null,
+  };
+  const ids = ["c0", "c1", "c2", "c3"];
+  const names = ["NorthBankNoise", "MarbleHalls", "BenchBoss", "PressHigh"];
+  const reached = (what: "search" | "model" | "message", n: number) => {
+    if (world.endAfter?.what === what && world.endAfter.n === n) world.state = "wrapped";
+  };
+
+  const rowsFor = (table: string, filters: Record<string, unknown>): unknown[] => {
+    if (table === "rooms") {
+      const wanted = filters.state as string[] | undefined;
+      if (wanted && !wanted.includes(world.state)) return [];
+      return [
+        {
+          id: "room1",
+          kind: "match",
+          slug: "arsenal-vs-spurs",
+          state: world.state,
+          chat_open: true,
+          characters_on: true,
+          clock_events: [],
+          room_hosts: [{ host: { username: "nathan" } }],
+          fixture: { home_team: "Arsenal", away_team: "Tottenham Hotspur", sportmonks_fixture_id: null },
+        },
+      ];
+    }
+    if (table === "room_hosts") return [{ room_id: "room1", host: { username: "nathan" } }];
+    if (table === "characters") {
+      const one = filters.user_id;
+      return ids
+        .filter((id) => (Array.isArray(one) ? one.includes(id) : one === id))
+        .map((id) => ({
+          user_id: id,
+          active: true,
+          last_posted_at: null,
+          profile: { username: names[ids.indexOf(id)] },
+        }));
+    }
+    return [];
+  };
+
+  const service = {
+    rpc: async () => ({ data: ids, error: null }),
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      let inserted: Record<string, unknown> | null = null;
+      let updated = false;
+      const result = (single: boolean) => {
+        if (inserted) {
+          world.writes.push({ table, row: inserted });
+          if (table === "chat_messages") {
+            reached("message", world.writes.filter((w) => w.table === "chat_messages").length);
+          }
+          return { data: single ? { id: `w${world.writes.length}`, ...inserted } : null, error: null };
+        }
+        if (updated) return { data: [{ room_id: "room1" }], error: null };
+        if (world.endOnRead === table) world.state = "wrapped";
+        const rows = rowsFor(table, filters);
+        return { data: single ? (rows[0] ?? null) : rows, error: null };
+      };
+      const q: Record<string, unknown> = {
+        insert: (row: Record<string, unknown>) => ((inserted = row), q),
+        update: () => ((updated = true), q),
+        upsert: () => ((updated = true), q),
+        eq: (col: string, v: unknown) => ((filters[col] = v), q),
+        in: (col: string, v: unknown) => ((filters[col] = v), q),
+        single: async () => result(true),
+        maybeSingle: async () => result(true),
+        then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) =>
+          Promise.resolve().then(() => result(false)).then(ok, bad),
+      };
+      for (const m of ["select", "is", "gte", "or", "order", "limit", "returns"]) q[m] = () => q;
+      return q;
+    },
+  } as unknown as SupabaseClient;
+
+  const deps: TickDeps = {
+    search: async () => {
+      world.searches++;
+      reached("search", world.searches);
+      return [{ text: "Arsenal fans want fresh legs up front now", indexedAt: "" }];
+    },
+    model: async () => {
+      world.modelCalls++;
+      reached("model", world.modelCalls);
+      return {
+        output: {
+          mood_topics: [{ topic: "subs", split: "most want changes" }],
+          messages: [
+            draft("NorthBankNoise", "opinion", "come on lads"),
+            draft("MarbleHalls", "opinion", "subs needed now"),
+          ],
+        },
+        usage: { input: 1, output: 1, costUsd: 0 },
+      };
+    },
+    stats: async () => null as unknown as FixtureStats,
+    sleep: async () => {},
+  };
+  const tick = async () => {
+    // Ably has no key here: publish() logs and carries on, as designed
+    const log = console.error;
+    console.error = () => {};
+    try {
+      const rooms = [{ ...room({ state: "live_2h" }), id: "room1" }];
+      return (await runCharacterTick(service, rooms, { deps }))[0];
+    } finally {
+      console.error = log;
+    }
+  };
+  const stored = (table: string) => world.writes.filter((w) => w.table === table).length;
+  return { world, service, tick, stored };
+}
+
+testAsync("a live room's tick reads, writes and sends (control for the tests below)", async () => {
+  const f = fakeRoom();
+  const r = await f.tick();
+  assert.equal(r.skipped, undefined);
+  assert.equal(f.world.searches, 3);
+  assert.equal(f.world.modelCalls, 1);
+  assert.equal(r.sent, 2);
+  assert.equal(f.stored("chat_messages"), 2);
+  assert.equal(f.stored("room_mood"), 1);
+});
+testAsync("a wrapped room is never picked up by the tick route", async () => {
+  assert.equal((await loadEligibleCharacterRooms(fakeRoom("live_2h").service)).length, 1);
+  assert.equal((await loadEligibleCharacterRooms(fakeRoom("wrapped").service)).length, 0);
+  assert.equal((await loadEligibleCharacterRooms(fakeRoom("postgame").service)).length, 0);
+});
+testAsync("ended while the tick gathers the chat: no Bluesky, no model, nothing stored", async () => {
+  const f = fakeRoom();
+  f.world.endOnRead = "chat_messages";
+  const r = await f.tick();
+  assert.equal(r.skipped, "stopped");
+  assert.deepEqual([f.world.searches, f.world.modelCalls, f.world.writes.length], [0, 0, 0]);
+});
+testAsync("ended during a Bluesky search: no further search, no model call", async () => {
+  const f = fakeRoom();
+  f.world.endAfter = { what: "search", n: 1 };
+  await f.tick();
+  assert.deepEqual([f.world.searches, f.world.modelCalls, f.world.writes.length], [1, 0, 0]);
+});
+testAsync("ended after the last search: no model call", async () => {
+  const f = fakeRoom();
+  f.world.endAfter = { what: "search", n: 3 };
+  await f.tick();
+  assert.deepEqual([f.world.searches, f.world.modelCalls, f.world.writes.length], [3, 0, 0]);
+});
+testAsync("ended while the model writes: nothing is sent or stored", async () => {
+  const f = fakeRoom();
+  f.world.endAfter = { what: "model", n: 1 };
+  await f.tick();
+  assert.equal(f.world.modelCalls, 1);
+  assert.equal(f.world.writes.length, 0);
+});
+testAsync("ended between two messages: the second is never sent", async () => {
+  const f = fakeRoom();
+  f.world.endAfter = { what: "message", n: 1 };
+  const r = await f.tick();
+  assert.equal(f.stored("chat_messages"), 1);
+  assert.equal(f.stored("questions"), 0);
+  assert.equal(r.sent, 1);
+  assert.equal(r.skipped, "stopped");
+});
+
+async function main() {
+  process.env.CHARACTERS_ENABLED = "true";
+  for (const t of asyncTests) {
+    try {
+      await t.fn();
+      console.log(`PASS  ${t.name}`);
+    } catch (e) {
+      failures++;
+      console.log(`FAIL  ${t.name}: ${(e as Error).message}`);
+    }
+  }
+  console.log(failures === 0 ? "\nall passed" : `\n${failures} failed`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+void main();

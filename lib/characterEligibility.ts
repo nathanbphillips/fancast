@@ -25,6 +25,9 @@ export type CharacterRoomFacts = {
   state: RoomState;
   chatOpen: boolean;
   charactersOn: boolean;
+  /** epoch ms the room last entered postgame (the stop2h / stop_et clock
+   *  event), null when it never has */
+  postgameAt: number | null;
   /** usernames of the room's ACCEPTED hosts */
   hostUsernames: string[];
 };
@@ -53,13 +56,15 @@ export type EligibilityResult =
         | "host_not_allowed"
         | "toggled_off"
         | "state"
-        | "waiting_chat_closed";
+        | "waiting_chat_closed"
+        | "postgame_over";
     };
 
 /** Full check for one tick: may characters post in this room right now? */
 export function characterRoomEligibility(
   room: CharacterRoomFacts,
   globalEnabled: boolean,
+  now: number = Date.now(),
   cfg: CharacterConfig = CHARACTER_CONFIG,
 ): EligibilityResult {
   if (!globalEnabled) return { ok: false, reason: "globally_off" };
@@ -70,6 +75,14 @@ export function characterRoomEligibility(
   if (!CHARACTER_STATES.includes(room.state)) return { ok: false, reason: "state" };
   if (room.state === "waiting" && !room.chatOpen) {
     return { ok: false, reason: "waiting_chat_closed" };
+  }
+  // the forgotten End Broadcast backstop. No recorded full time counts as over,
+  // so a missing clock event can never leave characters running all night.
+  if (
+    room.state === "postgame" &&
+    (room.postgameAt == null || now - room.postgameAt >= cfg.postgameMaxMin * 60_000)
+  ) {
+    return { ok: false, reason: "postgame_over" };
   }
   return { ok: true };
 }

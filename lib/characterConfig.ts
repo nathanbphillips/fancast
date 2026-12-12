@@ -42,6 +42,12 @@ export const CHARACTER_CONFIG = {
   /** 27.5/27.10 read Bluesky when the last read is older than this */
   blueskyReadEverySec: 60,
 
+  /** backstop for a host who forgets End Broadcast: characters stop this many
+   *  minutes after the room entered postgame. `character_tick_due()` carries
+   *  the same number (migration 0060); npm run test:characters fails if the two
+   *  drift apart. */
+  postgameMaxMin: 30,
+
   /** one tick plans this far ahead (matches the Supabase Cron interval) */
   tickWindowSec: 30,
 

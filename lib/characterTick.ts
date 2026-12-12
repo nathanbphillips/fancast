@@ -59,7 +59,20 @@ const CLAIM_STALE_MS = 90_000;
 /** sends finish this long before the next tick starts */
 const SEND_MARGIN_MS = 3_000;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+/** The outside world, swappable so the tests can end the broadcast in the
+ *  middle of a tick (scripts/characters-test.ts). */
+export type TickDeps = {
+  search: typeof searchBluesky;
+  model: typeof callCharacterModel;
+  stats: typeof getFixtureStats;
+  sleep: (ms: number) => Promise<unknown>;
+};
+const LIVE_DEPS: TickDeps = {
+  search: searchBluesky,
+  model: callCharacterModel,
+  stats: getFixtureStats,
+  sleep: (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms))),
+};
 
 async function logEvent(
   service: SupabaseClient,
@@ -117,12 +130,18 @@ type ChatRow = {
 export async function runCharacterTick(
   service: SupabaseClient,
   rooms: RoomFacts[],
-  opts: { dryRun?: boolean } = {},
+  opts: { dryRun?: boolean; deps?: TickDeps } = {},
 ): Promise<RoomTickReport[]> {
-  return Promise.all(rooms.map((r) => runRoom(service, r, !!opts.dryRun)));
+  const deps = opts.deps ?? LIVE_DEPS;
+  return Promise.all(rooms.map((r) => runRoom(service, r, !!opts.dryRun, deps)));
 }
 
-async function runRoom(service: SupabaseClient, room: RoomFacts, dryRun: boolean): Promise<RoomTickReport> {
+async function runRoom(
+  service: SupabaseClient,
+  room: RoomFacts,
+  dryRun: boolean,
+  deps: TickDeps,
+): Promise<RoomTickReport> {
   const started = Date.now();
   const report: RoomTickReport = { roomId: room.id, ms: 0 };
   const done = () => ({ ...report, ms: Date.now() - started });
@@ -132,7 +151,7 @@ async function runRoom(service: SupabaseClient, room: RoomFacts, dryRun: boolean
     return done();
   }
   try {
-    await tickRoom(service, room, dryRun, started, report);
+    await tickRoom(service, room, dryRun, started, report, deps);
   } catch (err) {
     report.skipped = `error: ${(err as Error).message}`;
   } finally {
@@ -147,9 +166,22 @@ async function tickRoom(
   dryRun: boolean,
   started: number,
   report: RoomTickReport,
+  deps: TickDeps,
 ): Promise<void> {
   const now = started;
   const cfg = CHARACTER_CONFIG;
+
+  // The host can end the broadcast (or flip a switch) while this tick runs, so
+  // the room is read again before every Bluesky search, before the model call,
+  // before anything is stored and before each message. A dry run previews
+  // rooms that are not live, so it skips this.
+  const stopped = async (): Promise<boolean> => {
+    if (dryRun) return false;
+    const facts = await loadCharacterRoomFacts(service, room.id);
+    if (facts && characterRoomEligibility(facts, charactersGloballyEnabled()).ok) return false;
+    report.skipped = "stopped";
+    return true;
+  };
 
   // ---- line-up and its characters
   const lineupIds = dryRun ? await previewLineup(service, room.id) : await ensureRoomLineup(service, room.id);
@@ -291,7 +323,7 @@ async function tickRoom(
   const fx = fixture?.fixture;
   let stats: FixtureStats | null = null;
   if (fx?.sportmonks_fixture_id) {
-    stats = await getFixtureStats(fx.sportmonks_fixture_id).catch(() => null);
+    stats = await deps.stats(fx.sportmonks_fixture_id).catch(() => null);
   }
   const { data: state } = await service
     .from("character_room_state")
@@ -344,7 +376,8 @@ async function tickRoom(
       const terms = new Set([opponent ? `Arsenal ${opponent}` : "Arsenal football", "Gunners", "COYG"]);
       const seen = new Set<string>();
       for (const q of terms) {
-        for (const p of await searchBluesky(service, q, since)) {
+        if (await stopped()) return;
+        for (const p of await deps.search(service, q, since)) {
           const text = cleanPostText(p.text);
           if (text.length >= 15 && !seen.has(text)) {
             seen.add(text);
@@ -368,7 +401,8 @@ async function tickRoom(
     body: m.body,
   }));
   const moodTopics = posts.length > 0 ? [] : (lastMood?.topics ?? []);
-  const { output, usage } = await callCharacterModel({
+  if (await stopped()) return;
+  const { output, usage } = await deps.model({
     match: mv.view,
     moodTopics,
     posts,
@@ -378,6 +412,7 @@ async function tickRoom(
     hostQuestionAllowed: hostQOk,
   });
   report.usage = usage;
+  if (await stopped()) return;
 
   // ---- store the new mood (topics only, never post text)
   let moodId: string | null = lastMood?.id ?? null;
@@ -444,10 +479,13 @@ async function tickRoom(
   // ---- send (27.11), re-checking the switches before each message
   let sent = 0;
   for (let i = 0; i < toSend.length; i++) {
-    await sleep(times[i] - Date.now());
+    await deps.sleep(times[i] - Date.now());
     const d = toSend[i];
     const facts = await loadCharacterRoomFacts(service, room.id);
-    if (!facts || !characterRoomEligibility(facts, charactersGloballyEnabled()).ok) break;
+    if (!facts || !characterRoomEligibility(facts, charactersGloballyEnabled()).ok) {
+      report.skipped = "stopped";
+      break;
+    }
     const { data: ch } = await service
       .from("characters")
       .select("active")
