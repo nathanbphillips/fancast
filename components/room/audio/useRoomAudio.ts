@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { track } from "@/lib/track";
 import { identityUserId } from "@/lib/livekitIdentity";
+import { audioSourceTotals, micIsAlive, type AudioSourceTotals } from "@/lib/micLevel";
 import {
   ConnectionState,
   LocalAudioTrack,
@@ -48,6 +49,9 @@ const SILENCE_RMS = 0.0035;
 // LiveKit SERVER hearing anyone on air before the host is told listeners hear
 // nothing. The server's speaker levels measure what actually arrived, so a dead
 // Web Audio context cannot fake "sound present" the way a local analyser can.
+// The server only calls it speaking above roughly -35 dB, so the alarm also
+// needs the sent audio itself to be digital silence for those seconds
+// (lib/micLevel.ts, 2026-12-12): a quiet host is not a dead mic.
 const HOST_SILENCE_SECONDS = 21;
 const HOST_SILENCE_CHECK_MS = 3000;
 // how long a self-delay AudioContext gets to reach "running" before we give up
@@ -266,7 +270,8 @@ export function useRoomAudio(opts: {
   // one line under the mic controls when self-delay had to be dropped
   const [micNotice, setMicNotice] = useState<string | null>(null);
   // host silence warning: true after HOST_SILENCE_SECONDS of nobody on air
-  // reaching the LiveKit server while this mic is live and unmuted
+  // reaching the LiveKit server while this mic is live, unmuted and sending
+  // digital silence
   const [hostSilent, setHostSilent] = useState(false);
   const lastHeardRef = useRef(0);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
@@ -1457,7 +1462,9 @@ export function useRoomAudio(opts: {
   // actually arrived, so a dead context, a muted OS mic, or a broken device all
   // read as silence here, which no local meter can promise. Anyone else on air
   // speaking (a caller, a co-host) counts as sound, so a long call never trips
-  // the warning.
+  // the warning. Neither does a host who is simply quiet: any room noise in the
+  // audio we send counts as heard. Where the browser cannot report that level,
+  // the server's word alone decides, as before.
   useEffect(() => {
     if (micStatus !== "live" || !opts.isRoomCommentator) {
       setHostSilent(false);
@@ -1467,23 +1474,33 @@ export function useRoomAudio(opts: {
     lastHeardRef.current = Date.now();
     let prevSpeakers = 0;
     let flagged = false;
+    let stopped = false;
+    let lastTotals: AudioSourceTotals | null = null;
     const onSpeakers = (sp: unknown[]) => {
       // a change to OR from speaking both mean sound was just heard
       if (sp.length > 0 || prevSpeakers > 0) lastHeardRef.current = Date.now();
       prevSpeakers = sp.length;
     };
     room?.on(RoomEvent.ActiveSpeakersChanged, onSpeakers);
-    const id = setInterval(() => {
+    const check = async () => {
       const r = roomRef.current;
       const lt = publishedTrackRef.current;
+      const report = await lt?.sender?.getStats().catch(() => null);
+      if (stopped) return;
+      const totals = report
+        ? audioSourceTotals(report as unknown as Map<string, Record<string, unknown>>)
+        : null;
+      const alive = micIsAlive(lastTotals, totals);
+      lastTotals = totals;
       const now = Date.now();
       if (!lt || lt.isMuted) {
         // muted on purpose: count from the moment they unmute
         lastHeardRef.current = now;
       } else if (
-        r &&
-        (r.localParticipant.isSpeaking ||
-          [...r.remoteParticipants.values()].some((p) => p.isSpeaking))
+        alive ||
+        (r &&
+          (r.localParticipant.isSpeaking ||
+            [...r.remoteParticipants.values()].some((p) => p.isSpeaking)))
       ) {
         lastHeardRef.current = now;
       }
@@ -1501,6 +1518,8 @@ export function useRoomAudio(opts: {
             delayCtx: g ? g.ctx.state : null,
             rawReadyState: raw?.readyState ?? null,
             rawMuted: raw?.muted ?? null,
+            // false = proven digital silence, null = this browser can't say
+            micAlive: alive,
             connection: r?.state ?? null,
           },
         });
@@ -1508,8 +1527,10 @@ export function useRoomAudio(opts: {
         flagged = false;
         setHostSilent(false);
       }
-    }, HOST_SILENCE_CHECK_MS);
+    };
+    const id = setInterval(() => void check(), HOST_SILENCE_CHECK_MS);
     return () => {
+      stopped = true;
       clearInterval(id);
       room?.off(RoomEvent.ActiveSpeakersChanged, onSpeakers);
     };

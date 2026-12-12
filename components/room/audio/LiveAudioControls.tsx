@@ -889,7 +889,8 @@ export function MicControls({
  * Nov show recorded 2h49m of digital silence while every light was green).
  * Two independent checks, because they fail in different places:
  *  - mic: the LiveKit server has heard nobody on air for 21s while the host's
- *    mic is live and unmuted (computed in useRoomAudio, passed in here);
+ *    mic is live, unmuted and sending digital silence (computed in
+ *    useRoomAudio, passed in here);
  *  - recorder: the newest ~30 radio segments, measured server-side with ffmpeg
  *    every 60s. Silent twice in a row, or no new segment for 30s, is shown.
  */
