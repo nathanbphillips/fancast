@@ -442,9 +442,10 @@ async function tickRoom(
   });
   report.rejected = [...rejected];
   const allowedNumbers = collectAllowedNumbers(mv.view, { volume: posts.length || lastMood?.volume || 0 });
+  const listenerLines = chat.filter((m) => !m.author?.is_character).map((m) => m.body);
   const passed: Draft[] = [];
   for (const d of accepted) {
-    const r = checkCharacterMessage(d.body, { allowedNumbers, sourceTexts: posts });
+    const r = checkCharacterMessage(d.body, { allowedNumbers, sourceTexts: [...posts, ...listenerLines] });
     if (r.ok) {
       passed.push(d);
     } else {
