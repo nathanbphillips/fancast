@@ -129,6 +129,9 @@ export type FixtureStats = {
   stats: StatBar[]; // [] before kickoff
   events: TimelineEvent[]; // ascending (minute, sortOrder); UI reverses
   lineups: { home: SideLineup | null; away: SideLineup | null };
+  /** true while the line-ups are the provider's own guess: it publishes one
+   *  well before the clubs name their teams. Label it, never state it as fact. */
+  lineupsPredicted: boolean;
   deep: DeepStats | null; // null pre-match / when detail unavailable
   info: MatchInfo | null; // venue/referee/weather/team-news (Info tab)
 };
@@ -537,6 +540,18 @@ function normalizeInfo(
   return { venue, attendance, referees, weather, teamNews };
 }
 
+/** Sportmonks marks its line-ups confirmed once the clubs have named them.
+ *  Before kickoff anything not marked confirmed is a prediction; once the
+ *  match has started the teams are known, so a late marker changes nothing. */
+function lineupsArePredicted(raw: SmFixtureDetail, started: boolean): boolean {
+  if (started || (raw.lineups ?? []).length === 0) return false;
+  return !(raw.metadata ?? []).some(
+    (m) =>
+      m.type?.code === "lineup-confirmed" &&
+      (m.values as { confirmed?: unknown } | null)?.confirmed === true,
+  );
+}
+
 export function normalize(raw: SmFixtureDetail): FixtureStats {
   const parts = raw.participants ?? [];
   const homeP = parts.find((p) => p.meta?.location === "home");
@@ -700,6 +715,7 @@ export function normalize(raw: SmFixtureDetail): FixtureStats {
     stats,
     events,
     lineups: { home: buildSide("home", home), away: buildSide("away", away) },
+    lineupsPredicted: lineupsArePredicted(raw, started),
     deep: normalizeDeep(raw, home, away),
     info: normalizeInfo(raw, home, away, started),
   };
@@ -730,6 +746,7 @@ export function emptyStats(id: number): FixtureStats {
     stats: [],
     events: [],
     lineups: { home: null, away: null },
+    lineupsPredicted: false,
     deep: null,
     info: null,
   };

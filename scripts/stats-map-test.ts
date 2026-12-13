@@ -85,6 +85,15 @@ eq("home starters (by line, GK first) names", m.lineups.home!.starters.map((p) =
 eq("home bench separated", m.lineups.home!.bench.map((p) => p.name), ["Sub Guy"]);
 eq("away formation", m.lineups.away!.formation, "4-3-3");
 
+// predicted vs confirmed line-ups (the provider guesses days ahead)
+const flag = (confirmed: boolean) => [{ type: { code: "lineup-confirmed" }, values: { confirmed } }];
+const pre: SmFixtureDetail = { ...raw, state: { state: "NS", short_name: "NS", name: "Not Started" }, scores: [], events: [], statistics: [] };
+eq("pre-match, marked unconfirmed: predicted", normalize({ ...pre, metadata: flag(false) }).lineupsPredicted, true);
+eq("pre-match, no marker at all: predicted", normalize({ ...pre, metadata: [] }).lineupsPredicted, true);
+eq("pre-match, marked confirmed: not predicted", normalize({ ...pre, metadata: flag(true) }).lineupsPredicted, false);
+eq("pre-match, no line-ups yet: nothing to label", normalize({ ...pre, lineups: [], metadata: flag(false) }).lineupsPredicted, false);
+eq("match under way: never called predicted", normalize({ ...raw, metadata: flag(false) }).lineupsPredicted, false);
+
 // deep stats (distilled from player details + the goal event)
 ok("deep present (has detail + events)", !!m.deep);
 eq("team xG summed from player expected-goals", m.deep!.xg.home, 0.5);

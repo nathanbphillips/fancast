@@ -518,6 +518,22 @@ test("numbers written as words are checked like digits", () => {
   assert.deepEqual(checkCharacterMessage("Eze on for the last twenty", ctx), { ok: false, reason: "invented_number" });
   assert.deepEqual(checkCharacterMessage("He could be the one to unlock this", ctx), { ok: true });
 });
+test("characters never see predicted line-ups, and do see confirmed ones", () => {
+  const side = (name: string) => ({ side: "home", teamName: "x", formation: "4-2-3-1", starters: [{ name }], bench: [] });
+  const stats = (lineupsPredicted: boolean) =>
+    ({ ...fakeStats([]), lineupsPredicted, lineups: { home: side("Declan Rice"), away: side("Evanilson") } }) as unknown as FixtureStats;
+  const promptFor = (predicted: boolean) =>
+    buildUserPrompt({
+      match: buildMatchView({ home: "Arsenal", away: "Spurs", roomState: "waiting", stats: stats(predicted), seenEvents: {}, now: T0, holdMs: 60_000 }).view,
+      moodTopics: [], posts: [], chat: [], speakers: [sp("NorthBankNoise", "c1", "any", [])], budget: 1, hostQuestionAllowed: false,
+    });
+  const guess = promptFor(true);
+  assert.ok(!/Rice|Evanilson|4-2-3-1/.test(guess));
+  assert.ok(guess.includes("Starting line-ups: not announced yet."));
+  const real = promptFor(false);
+  assert.ok(real.includes("Arsenal (4-2-3-1): Rice."));
+  assert.ok(!real.includes("not announced yet"));
+});
 test("bluesky text loses links and handles before the model sees it", () => {
   assert.equal(cleanPostText("Rice was everywhere @fan.bsky.social https://x.co/abc   www.site.com"), "Rice was everywhere");
 });

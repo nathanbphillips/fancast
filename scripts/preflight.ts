@@ -937,7 +937,13 @@ async function checkTonight(service: SupabaseClient, target: Target, probes: Pro
     const lineups = stats.body.lineups as { home: unknown[] | null } | undefined;
     info(
       "lineups",
-      lineups?.home ? "published" : "not published yet (normal until ~1h before kickoff)",
+      !lineups?.home
+        ? "not published yet (normal until ~1h before kickoff)"
+        : stats.body.lineupsPredicted === undefined
+          ? "published, but the deployed code does not say whether they are confirmed"
+          : stats.body.lineupsPredicted
+            ? "PREDICTED only, the clubs have not confirmed them (normal until ~1h before kickoff)"
+            : "confirmed",
     );
   }
 }

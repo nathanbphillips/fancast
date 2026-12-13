@@ -29,6 +29,8 @@ export type MatchView = {
   events: { minute: string; kind: string; team: string; player: string; result: string | null }[];
   stats: { label: string; home: number; away: number }[];
   lineups: { home: string[]; away: string[] };
+  /** the only line-ups available are a prediction, so none are passed on */
+  lineupsPredicted: boolean;
   formations: { home: string | null; away: string | null };
   /** team news: players listed as out (names only, never the reason: 27.9) */
   out: { home: string[]; away: string[] };
@@ -65,6 +67,8 @@ export function buildMatchView(input: {
   const releaseAt = holdOpen ? Math.max(...open.map((e) => seen[e.id] + holdMs)) : null;
   const openIds = new Set(open.map((e) => e.id));
   const team = (side: "home" | "away") => (side === "home" ? input.home : input.away);
+  const predicted = stats?.lineupsPredicted ?? false;
+  const lineups = predicted ? null : (stats?.lineups ?? null);
   const surname = (n: string) => n.trim().split(/\s+/).pop() ?? n;
 
   const view: MatchView = {
@@ -89,12 +93,13 @@ export function buildMatchView(input: {
           .slice(0, 8)
           .map((s) => ({ label: s.label, home: s.home, away: s.away })),
     lineups: {
-      home: (stats?.lineups.home?.starters ?? []).map((p) => surname(p.name)),
-      away: (stats?.lineups.away?.starters ?? []).map((p) => surname(p.name)),
+      home: (lineups?.home?.starters ?? []).map((p) => surname(p.name)),
+      away: (lineups?.away?.starters ?? []).map((p) => surname(p.name)),
     },
+    lineupsPredicted: predicted,
     formations: {
-      home: stats?.lineups.home?.formation ?? null,
-      away: stats?.lineups.away?.formation ?? null,
+      home: lineups?.home?.formation ?? null,
+      away: lineups?.away?.formation ?? null,
     },
     out: {
       home: (stats?.info?.teamNews.home ?? []).map((p) => p.name),
@@ -264,6 +269,8 @@ export function buildUserPrompt(input: BrainInput): string {
     parts.push(
       `Starting line-ups: ${m.home}${f(m.formations.home)}: ${m.lineups.home.join(", ") || "not known"}. ${m.away}${f(m.formations.away)}: ${m.lineups.away.join(", ") || "not known"}.`,
     );
+  } else if (m.lineupsPredicted) {
+    parts.push("Starting line-ups: not announced yet. Never say or guess who is starting, on the bench or left out, even if the chat or the online talk does.");
   }
   if (m.out.home.length || m.out.away.length) {
     parts.push(

@@ -41,6 +41,7 @@ import {
 import { GameInfoPanel, ProductionDesk } from "./InfoRailPanels";
 import { AskGantryPanel } from "./AskGantryPanel";
 import { PitchLineup } from "@/components/stats/PitchLineup";
+import { PredictedLineupsNote } from "@/components/stats/PredictedLineupsNote";
 import { lineupDiscColors } from "@/lib/teamColors";
 import { track } from "@/lib/track";
 import {
@@ -2878,8 +2879,9 @@ export function RealtimeRoom(props: Props) {
               {showStats && (displayStats?.lineups.home || displayStats?.lineups.away) && (
                 <div>
                   <h3 className="display border-b-[3px] border-double border-primary pb-2 text-[18px]">
-                    Line-ups
+                    {displayStats.lineupsPredicted ? "Predicted line-ups" : "Line-ups"}
                   </h3>
+                  {displayStats.lineupsPredicted && <PredictedLineupsNote />}
                   <div className="mt-3">
                     <PitchLineup
                       home={displayStats?.lineups.home ?? null}

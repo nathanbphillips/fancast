@@ -8,6 +8,7 @@ import { DeeperStats } from "@/components/stats/DeeperStats";
 import { MatchInfoPanel } from "@/components/stats/MatchInfoPanel";
 import { MatchHistoryPanel } from "@/components/stats/MatchHistoryPanel";
 import { PitchLineup } from "@/components/stats/PitchLineup";
+import { PredictedLineupsNote } from "@/components/stats/PredictedLineupsNote";
 import { StatsEditor } from "@/components/stats/StatsEditor";
 import { placeholderStats } from "@/lib/stats";
 import type { FixtureStats, StatBar, StatTab } from "@/lib/stats";
@@ -587,6 +588,7 @@ export function StatsPanel({
               ) : (
                 <EditButton section="lineups" />
               )}
+              {data?.lineupsPredicted && <PredictedLineupsNote />}
               {(() => {
                 const lu = data?.lineups;
                 // pitch view when we have formation positions; else the text list
