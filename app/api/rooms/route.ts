@@ -220,6 +220,8 @@ export async function POST(request: NextRequest) {
         .from("rooms")
         .update({
           state: "scheduled",
+          // the match may have moved while the room was canceled
+          scheduled_kickoff: fixture.kickoff_utc,
           broadcast_start: broadcastStart,
           blurb: body.blurb || null,
           postponed: false,
@@ -496,6 +498,7 @@ export async function POST(request: NextRequest) {
         .from("rooms")
         .update({
           state: immediate ? "waiting" : "scheduled",
+          scheduled_kickoff: kickoffUtc,
           broadcast_start: body.startIso,
           blurb: body.blurb || null,
           postponed: false,
@@ -745,7 +748,7 @@ export async function POST(request: NextRequest) {
     if (existing) {
       const { data: updated, error } = await service
         .from("rooms")
-        .update({ state: "waiting", opened_at: now })
+        .update({ state: "waiting", opened_at: now, scheduled_kickoff: fixture.kickoff_utc })
         .eq("id", existing.id)
         .select()
         .single<Room>();

@@ -110,6 +110,128 @@ function isPostponedStatus(status: string): boolean {
   return /^(POSTP|PST|CANC|CANCL|ABAN|SUSP)/i.test(status);
 }
 
+type RoomChange = { roomId: string; slug: string; matchLabel: string; change: string };
+type SyncedFixture = {
+  id: number;
+  home_team: string;
+  away_team: string;
+  kickoff_utc: string;
+  status: string;
+};
+
+/**
+ * Scheduled rooms follow their fixture (FR-19.6): a new kickoff moves
+ * scheduled_kickoff and broadcast_start by the same amount, so the host's lead
+ * time holds, and a postponed fixture flags its rooms.
+ *
+ * Each ROOM is compared with its fixture, never this run's fixtures with the
+ * last run's. The old way saw a move exactly once, so a run that died after
+ * saving the fixtures left the room on the old day for good (Crystal Palace
+ * away, December 2026). Now the next run picks it up.
+ *
+ * Two runs can overlap (daily cron + a page visit). The update only lands if
+ * the room is still as it was read, so a room is never moved twice and only
+ * one run reports the change.
+ */
+export async function moveRoomsToFixtures(
+  service: SupabaseClient,
+  fixtures: SyncedFixture[],
+): Promise<{ changes: RoomChange[]; movedRooms: number; postponedRooms: number }> {
+  const changes: RoomChange[] = [];
+  let movedRooms = 0;
+  let postponedRooms = 0;
+
+  const byId = new Map(fixtures.map((f) => [f.id, f]));
+  const { data: rooms, error } = await service
+    .from("rooms")
+    .select("id, slug, fixture_id, scheduled_kickoff, broadcast_start, postponed")
+    .eq("state", "scheduled")
+    .in("fixture_id", [...byId.keys()])
+    .returns<
+      {
+        id: string;
+        slug: string;
+        fixture_id: number;
+        scheduled_kickoff: string;
+        broadcast_start: string | null;
+        postponed: boolean;
+      }[]
+    >();
+  if (error) console.error("rooms not checked against fixtures:", error.message);
+
+  for (const room of rooms ?? []) {
+    const fixture = byId.get(room.fixture_id);
+    if (!fixture) continue;
+    const nowPostponed = isPostponedStatus(fixture.status);
+    const flagChanged = nowPostponed !== room.postponed;
+    const kickoffMs = new Date(fixture.kickoff_utc).getTime();
+    const deltaMs = kickoffMs - new Date(room.scheduled_kickoff).getTime();
+    // a fixture with no date yet maps to 1970: never a time to move a room to
+    const moved = kickoffMs > 0 && deltaMs !== 0;
+    if (!moved && !flagChanged) continue;
+
+    const broadcastMs =
+      moved && room.broadcast_start
+        ? new Date(room.broadcast_start).getTime() + deltaMs
+        : null;
+
+    // pending reminders move too (FR-21.4), floored at now so a fixture pulled
+    // earlier than the lead time still fires promptly. Before the room itself:
+    // if this run dies in between, the room still differs and is redone.
+    if (broadcastMs !== null) {
+      const leads = [
+        ["pre_start_reminder", 15],
+        ["rsvp_reminder", 30],
+      ] as const;
+      for (const [type, minutes] of leads) {
+        await service
+          .from("notifications_outbox")
+          .update({
+            due_at: new Date(Math.max(Date.now(), broadcastMs - minutes * 60_000)).toISOString(),
+          })
+          .eq("room_id", room.id)
+          .eq("type", type)
+          .is("sent_at", null);
+      }
+    }
+
+    const { data: updated, error: updateError } = await service
+      .from("rooms")
+      .update({
+        postponed: nowPostponed,
+        ...(moved ? { scheduled_kickoff: new Date(kickoffMs).toISOString() } : {}),
+        ...(broadcastMs !== null
+          ? { broadcast_start: new Date(broadcastMs).toISOString() }
+          : {}),
+      })
+      .eq("id", room.id)
+      .eq("state", "scheduled")
+      .eq("scheduled_kickoff", room.scheduled_kickoff)
+      .eq("postponed", room.postponed)
+      .select("id");
+    if (updateError) {
+      console.error("room not moved with its fixture:", room.slug, updateError.message);
+      continue;
+    }
+    if (!updated?.length) continue; // another run got there first
+
+    const change = {
+      roomId: room.id,
+      slug: room.slug,
+      matchLabel: `${fixture.home_team} vs ${fixture.away_team}`,
+    };
+    if (flagChanged && nowPostponed) {
+      postponedRooms++;
+      changes.push({ ...change, change: "postponed" });
+    }
+    if (moved) {
+      movedRooms++;
+      changes.push({ ...change, change: "moved" });
+    }
+  }
+  return { changes, movedRooms, postponedRooms };
+}
+
 export async function syncFixtures(
   service: SupabaseClient,
   opts: { notify?: boolean } = {},
@@ -178,107 +300,13 @@ export async function syncFixtures(
     ).values(),
   ];
 
-  // FR-19.6: before the upsert lands, diff kickoffs against what we had so
-  // rooms scheduled on a moved fixture shift with it (scheduled_kickoff AND
-  // broadcast_start move by the same delta) and a postponed fixture flags its
-  // rooms instead of stranding them.
-  const { data: existing } = await service
-    .from("fixtures")
-    .select("id, kickoff_utc, status")
-    .in("id", rows.map((r) => r.id));
-  const before = new Map(
-    (existing ?? []).map((f) => [
-      f.id as number,
-      { kickoff: f.kickoff_utc as string, status: f.status as string },
-    ]),
-  );
-
   const { error } = await service.from("fixtures").upsert(rows);
   if (error) {
     return { ok: false as const, reason: error.message };
   }
 
-  let movedRooms = 0;
-  let postponedRooms = 0;
-  // rooms whose hosts should get a room_change notification (FR-19.6 / FR-21)
-  const changes: { roomId: string; slug: string; matchLabel: string; change: string }[] = [];
-  for (const row of rows) {
-    const prev = before.get(row.id);
-    if (!prev) continue;
-    const matchLabel = `${row.home_team} vs ${row.away_team}`;
-
-    const nowPostponed = isPostponedStatus(row.status);
-    const wasPostponed = isPostponedStatus(prev.status);
-    if (nowPostponed !== wasPostponed) {
-      const { data: flagged } = await service
-        .from("rooms")
-        .update({ postponed: nowPostponed })
-        .eq("fixture_id", row.id)
-        .eq("state", "scheduled")
-        .select("id, slug");
-      if (nowPostponed) {
-        postponedRooms += flagged?.length ?? 0;
-        for (const r of flagged ?? []) {
-          changes.push({
-            roomId: r.id as string,
-            slug: r.slug as string,
-            matchLabel,
-            change: "postponed",
-          });
-        }
-      }
-    }
-
-    const deltaMs =
-      new Date(row.kickoff_utc).getTime() - new Date(prev.kickoff).getTime();
-    if (deltaMs === 0) continue;
-    const { data: rooms } = await service
-      .from("rooms")
-      .select("id, slug, scheduled_kickoff, broadcast_start")
-      .eq("fixture_id", row.id)
-      .eq("state", "scheduled");
-    for (const room of rooms ?? []) {
-      const shift = (iso: string | null) =>
-        iso ? new Date(new Date(iso).getTime() + deltaMs).toISOString() : null;
-      const newBroadcast = shift(room.broadcast_start as string | null);
-      await service
-        .from("rooms")
-        .update({
-          scheduled_kickoff: shift(room.scheduled_kickoff as string),
-          broadcast_start: newBroadcast,
-          // a rescheduled fixture is no longer "postponed with no date"
-          ...(nowPostponed ? {} : { postponed: false }),
-        })
-        .eq("id", room.id);
-      // any pending reminders for this room move with it (FR-21.4), floored at
-      // now so a fixture pulled earlier than the lead time still fires promptly
-      // rather than in the past
-      if (newBroadcast) {
-        const bs = new Date(newBroadcast).getTime();
-        const floorTo = (leadMs: number) =>
-          new Date(Math.max(Date.now(), bs - leadMs)).toISOString();
-        await service
-          .from("notifications_outbox")
-          .update({ due_at: floorTo(15 * 60 * 1000) })
-          .eq("room_id", room.id)
-          .eq("type", "pre_start_reminder")
-          .is("sent_at", null);
-        await service
-          .from("notifications_outbox")
-          .update({ due_at: floorTo(30 * 60 * 1000) })
-          .eq("room_id", room.id)
-          .eq("type", "rsvp_reminder")
-          .is("sent_at", null);
-      }
-      changes.push({
-        roomId: room.id as string,
-        slug: room.slug as string,
-        matchLabel,
-        change: "moved",
-      });
-      movedRooms++;
-    }
-  }
+  // FR-19.6: rooms follow their fixture to its new time or postponed state
+  const { changes, movedRooms, postponedRooms } = await moveRoomsToFixtures(service, rows);
 
   // notify each affected room's hosts + RSVP holders (FR-19.6). ONLY from the
   // serialized daily cron (opts.notify): the opportunistic page-triggered sync

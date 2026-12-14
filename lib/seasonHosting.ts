@@ -114,6 +114,7 @@ export async function createSubscriptionRooms(
         .update({
           state: "scheduled",
           subscription_id: subscription.id,
+          scheduled_kickoff: f.kickoff_utc,
           broadcast_start: broadcastStart,
           blurb: null,
           postponed: false,
