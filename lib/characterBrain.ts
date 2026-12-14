@@ -130,6 +130,9 @@ export type BrainSpeaker = {
 
 export type BrainInput = {
   match: MatchView;
+  /** ISO kickoff. Not part of MatchView: every number in there is one a
+   *  character may say, and a date or a clock time should not be. */
+  kickoff: string | null;
   moodTopics: { topic: string; split: string }[];
   posts: string[];
   chat: ChatLine[];
@@ -217,6 +220,8 @@ Also return mood_topics: the three or four things the given Bluesky posts are ar
 
 Each character speaks at most once. You may leave characters out. Return at most the number of messages allowed.`;
 
+const PRE_MATCH_STATES = new Set(["scheduled", "waiting", "pregame"]);
+
 /** the room stage in words the model cannot misread */
 export function stageLine(roomState: string): string {
   switch (roomState) {
@@ -240,6 +245,23 @@ export function stageLine(roomState: string): string {
   }
 }
 
+/** When the match is played, so nobody says "tonight" about a 2pm kick-off.
+ *  London time: Arsenal's fans talk about a match in its local time. */
+export function kickoffLine(iso: string | null): string | null {
+  const at = iso ? new Date(iso) : null;
+  if (!at || !(at.getTime() > 0)) return null;
+  const london = (o: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", ...o }).format(at);
+  const hour = Number(london({ hour: "2-digit", hourCycle: "h23" }));
+  const [part, say, never] =
+    hour < 12
+      ? ["morning", "today or this morning", "tonight, this evening or a night match"]
+      : hour < 17
+        ? ["afternoon", "today or this afternoon", "tonight, this evening or a night match"]
+        : ["evening", "tonight or this evening", "this morning or this afternoon"];
+  return `Kick-off: ${london({ weekday: "long" })} ${part}, UK time. If you mention when it is, say ${say}, never ${never}.`;
+}
+
 /** Someone else's words, for the prompt: one line, in quotes, and unable to
  *  close the tag it sits in or start a section of its own. */
 function quoted(text: string): string {
@@ -250,6 +272,8 @@ export function buildUserPrompt(input: BrainInput): string {
   const m = input.match;
   const parts: string[] = [];
   parts.push(`MATCH: ${m.home} v ${m.away}. ${stageLine(m.roomState)}`);
+  const when = kickoffLine(input.kickoff);
+  if (when) parts.push(when);
   parts.push(m.score ? `Score: ${m.home} ${m.score.home}, ${m.away} ${m.score.away}.` : "Score: not available right now. Do not mention the score.");
   if (m.events.length > 0) {
     parts.push(
@@ -269,7 +293,7 @@ export function buildUserPrompt(input: BrainInput): string {
     parts.push(
       `Starting line-ups: ${m.home}${f(m.formations.home)}: ${m.lineups.home.join(", ") || "not known"}. ${m.away}${f(m.formations.away)}: ${m.lineups.away.join(", ") || "not known"}.`,
     );
-  } else if (m.lineupsPredicted) {
+  } else if (m.lineupsPredicted || PRE_MATCH_STATES.has(m.roomState)) {
     parts.push("Starting line-ups: not announced yet. Never say or guess who is starting, on the bench or left out, even if the chat or the online talk does.");
   }
   if (m.out.home.length || m.out.away.length) {

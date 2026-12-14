@@ -321,9 +321,9 @@ async function tickRoom(
   // ---- match data and the spoiler hold (27.8)
   const { data: fixture } = await service
     .from("rooms")
-    .select("fixture:fixtures!rooms_fixture_id_fkey(home_team, away_team, sportmonks_fixture_id)")
+    .select("fixture:fixtures!rooms_fixture_id_fkey(home_team, away_team, kickoff_utc, sportmonks_fixture_id)")
     .eq("id", room.id)
-    .maybeSingle<{ fixture: { home_team: string; away_team: string; sportmonks_fixture_id: number | null } | null }>();
+    .maybeSingle<{ fixture: { home_team: string; away_team: string; kickoff_utc: string; sportmonks_fixture_id: number | null } | null }>();
   const fx = fixture?.fixture;
   let stats: FixtureStats | null = null;
   if (fx?.sportmonks_fixture_id) {
@@ -408,6 +408,7 @@ async function tickRoom(
   if (await stopped()) return;
   const { output, usage } = await deps.model({
     match: mv.view,
+    kickoff: fx?.kickoff_utc ?? null,
     moodTopics,
     posts,
     chat: chatLines,
